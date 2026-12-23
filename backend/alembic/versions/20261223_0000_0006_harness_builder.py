@@ -68,7 +68,7 @@ def upgrade() -> None:
         sa.Column("id", sa.Uuid(), primary_key=True),
         _parent("chat_id", "harness_chats"),
         sa.Column("kind", sa.String(20), nullable=False),
-        sa.Column("status", sa.String(20), nullable=False),
+        sa.Column("status", sa.String(20), nullable=False, server_default="running"),
         sa.Column("reason", sa.Text(), nullable=True),
         sa.Column("content_hash", sa.String(64), nullable=True),
         sa.Column("model", sa.String(80), nullable=True),
@@ -96,7 +96,7 @@ def upgrade() -> None:
         sa.Column("target", sa.Text(), nullable=False),
         sa.Column("content_hash", sa.String(64), nullable=False),
         sa.Column("arguments", sa.JSON(), nullable=False),
-        sa.Column("status", sa.String(20), nullable=False),
+        sa.Column("status", sa.String(20), nullable=False, server_default="pending"),
         _created(),
     )
     op.create_index("ix_harness_approvals_chat_id", "harness_approvals", ["chat_id"])

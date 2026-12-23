@@ -106,7 +106,7 @@ def show_chat(service: HarnessService, chat: HarnessChat) -> dict:
 async def get_status(request: Request, user: User = Depends(get_current_user)) -> dict:
     """Say whether the builder can run, and if not, what the user has to fix."""
     if getattr(request.app.state, "harness", None) is None:
-        return {"enabled": False, "ready": False, "model": settings.HARNESS_MODEL, "problems": []}
+        return {"enabled": False, "ready": False, "model": None, "problems": []}
     return await get_service(request, user).status()
 
 

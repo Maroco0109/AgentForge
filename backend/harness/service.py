@@ -407,7 +407,9 @@ class HarnessService:
         """Load the chat's harness version, refusing content that was not approved."""
         async with self.sessions() as db:
             version = await db.get(HarnessVersion, chat.version_id)
-            harness = await db.get(Harness, version.harness_id)
+            harness = version and await db.get(Harness, version.harness_id)
+        if not harness:
+            raise ServiceError("승인된 하네스를 찾을 수 없습니다. 다시 골라 주세요.", 404)
         root = bundle.version_dir(harness.slug, version.number)
         return bundle.load(root, version.content_hash), root, version.content_hash
 

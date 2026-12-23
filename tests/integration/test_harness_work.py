@@ -157,9 +157,18 @@ async def test_only_the_owner_and_only_when_enabled(world):  # noqa: F811
     ) as remote:
         assert (await remote.get("/api/v1/harness/chats")).status_code == 403
     app.state.harness, saved = None, app.state.harness
-    assert (await world.call("GET", "/status", 200)).json()["enabled"] is False
+    off = (await world.call("GET", "/status", 200)).json()
+    assert off["enabled"] is False and off["model"] is None
     await world.call("GET", "/chats", 404)
     app.state.harness = saved
+
+
+async def test_a_removed_version_is_explained(world):  # noqa: F811
+    world.behave(SAVE)
+    chat = await world.chat(version_id=await world.publish())
+    await world.service.update_chat(uuid.UUID(chat), version_id=uuid.uuid4())
+    failed = pick(await world.say(chat, "집계해 줘"), "run_failed")
+    assert "찾을 수 없습니다" in failed[0]["message"]
 
 
 @pytest.mark.parametrize("path", ["relative", "/etc", "~", "~/Library/x", "~/library/x", "~/.ssh", "~/none", "~/home", "~/HOME"])

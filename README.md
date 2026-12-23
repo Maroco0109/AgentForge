@@ -263,7 +263,7 @@ docker compose up -d
 | `DATA_COLLECTOR_URL` | Data Collector 서비스 URL | http://localhost:8001 |
 | `DAILY_COST_LIMIT` | 일일 비용 한도 (USD) | 10.0 |
 | `DEBUG` | 디버그 모드 (개발 시) | false |
-| `HARNESS_ENABLED` | 개인용 하네스 빌더 켜기 ([설정 방법](docs/phase-09-harness-builder.md#켜는-방법)) | false |
+| `HARNESS_ENABLED` | 개인용 하네스 빌더 켜기. Docker Compose가 아니라 로컬에서 직접 실행할 때만 동작 ([설정 방법](docs/phase-09-harness-builder.md#켜는-방법)) | false |
 | `HARNESS_OWNER_EMAIL` | 하네스 빌더를 쓸 계정 하나 (켤 때 필수) | - |
 
 ### 로컬 개발 (Docker 없이)

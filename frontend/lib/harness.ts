@@ -12,7 +12,7 @@ export type Tables = Record<string, Cell[][]>;
 export interface HarnessStatus {
   enabled: boolean;
   ready: boolean;
-  model: string;
+  model: string | null;
   problems: string[];
 }
 
