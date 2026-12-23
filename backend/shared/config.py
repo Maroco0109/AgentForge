@@ -34,6 +34,16 @@ class Settings(BaseSettings):
     # Encryption
     ENCRYPTION_KEY: str = ""
 
+    # Personal agent harness builder. Runs on the owner's own machine only, because it
+    # uses the owner's Claude subscription login.
+    HARNESS_ENABLED: bool = False
+    HARNESS_OWNER_EMAIL: str = ""
+    HARNESS_HOME: str = "~/.agentforge"
+    HARNESS_MODEL: str = "claude-opus-5-6"
+    HARNESS_CLAUDE_BIN: str = "claude"
+    HARNESS_SANDBOX_IMAGE: str = "python:3.13-slim"
+    HARNESS_MAX_PARALLEL: int = 3
+
     # Database pool settings (K8s optimized)
     DB_POOL_SIZE: int = 5
     DB_MAX_OVERFLOW: int = 10
