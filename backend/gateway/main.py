@@ -25,6 +25,7 @@ from .routes import (
     auth,
     chat,
     conversations,
+    harness,
     llm_keys,
     metrics,
     pipeline,
@@ -39,8 +40,17 @@ async def lifespan(app: FastAPI):
     # Startup: Initialize database and Redis
     await init_db()
     await init_redis()
+    if settings.HARNESS_ENABLED:
+        if not settings.HARNESS_OWNER_EMAIL:
+            raise RuntimeError("HARNESS_OWNER_EMAIL is required when HARNESS_ENABLED is true")
+        from backend.harness.service import HarnessService
+
+        app.state.harness = HarnessService()
+        await app.state.harness.start()
     yield
     # Shutdown: cleanup
+    if settings.HARNESS_ENABLED:
+        await app.state.harness.stop()
     await close_redis()
 
 
@@ -76,6 +86,7 @@ app.include_router(pipeline.router, prefix="/api/v1", tags=["pipelines"])
 app.include_router(api_keys.router, prefix="/api/v1", tags=["api-keys"])
 app.include_router(llm_keys.router, prefix="/api/v1", tags=["llm-keys"])
 app.include_router(templates.router, prefix="/api/v1", tags=["templates"])
+app.include_router(harness.router, prefix="/api/v1", tags=["harness"])
 app.include_router(stats.router, prefix="/api/v1", tags=["stats"])
 app.include_router(metrics.router, tags=["metrics"])
 
