@@ -20,6 +20,7 @@ export function useHarnessChat(chatId: string) {
 
   useEffect(() => {
     let stopped = false;
+    let loaded = false;
     let timer: ReturnType<typeof setTimeout>;
     last.current = 0;
     setEvents([]);
@@ -29,6 +30,13 @@ export function useHarnessChat(chatId: string) {
       clearTimeout(timer);
       let delay = IDLE_MS;
       try {
+        if (!loaded) {
+          // Part of the poll, so a first load that failed is tried again.
+          const value = await harnessApi.chat(chatId);
+          if (stopped) return;
+          loaded = true;
+          setChat(value);
+        }
         const page = await harnessApi.events(chatId, last.current);
         if (stopped) return;
         setPollError("");
@@ -49,10 +57,6 @@ export function useHarnessChat(chatId: string) {
     };
 
     wake.current = poll;
-    harnessApi
-      .chat(chatId)
-      .then((value) => !stopped && setChat(value))
-      .catch((err) => !stopped && setError(err.message));
     poll();
     return () => {
       stopped = true;

@@ -314,4 +314,21 @@ describe("useHarnessChat", () => {
     expect(events).toHaveBeenCalledTimes(4);
     expect(result.current.error).toBe("거절");
   });
+
+  it("loads the chat later when the first try failed", async () => {
+    vi.useFakeTimers();
+    const load = vi
+      .spyOn(harnessApi, "chat")
+      .mockRejectedValueOnce(new Error("끊김"))
+      .mockResolvedValue({ id: "c1" } as HarnessChat);
+    vi.spyOn(harnessApi, "events").mockResolvedValue({ events: [], running: false });
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const { result } = renderHook(() => useHarnessChat("c1"));
+    await wait(0);
+    expect([result.current.error, result.current.chat]).toEqual(["끊김", null]);
+    await wait(5000);
+    expect([result.current.error, result.current.chat?.id]).toEqual(["", "c1"]);
+    await wait(5000);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
 });

@@ -746,7 +746,10 @@ class HarnessService:
             # The folder also holds what was saved before a question. Hidden files are leftovers.
             saved = any(not f.name.startswith(".") for f in (base / "output").iterdir())
             if planned and outcome.status == "completed" and not saved:
-                reason = "저장한 결과 없이 끝났습니다. 대화에서 이유를 확인해 주세요."
+                reason = (
+                    "저장한 결과 없이 끝났습니다. 대화에서 이유를 확인하고, "
+                    "필요하면 자동 실행 목록에서 다시 실행해 주세요."
+                )
                 return RunResult("failed", reason, outcome.model, outcome.usage)
             return RunResult(outcome.status, None, outcome.model, outcome.usage)
 
