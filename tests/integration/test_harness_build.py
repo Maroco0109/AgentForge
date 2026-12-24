@@ -1,6 +1,5 @@
 """Build chats through the real API with a scripted model: tests, repair and what it may see."""
 
-import asyncio
 import json
 
 import pytest
@@ -327,8 +326,11 @@ async def test_failed_call_ends_the_other_call(world):  # noqa: F811
             os.kill(int(pid), 0)
 
 
-def break_previews(world, monkeypatch, stalls=(), fails=()):  # noqa: F811
-    """Make the given preview calls (1 is the first) hang or fail in a real container."""
+def break_previews(world, monkeypatch, stalls=(), fails=(), limit=None):  # noqa: F811
+    """Make the given preview calls (1 is the first) hang or fail in a real container.
+
+    `limit` cuts off a call that hangs after so many seconds instead of the usual time.
+    """
     real, asked = sandbox.run_json, []
     sleeper, broken = world.tmp / "sleeper.py", world.tmp / "broken.py"
     sleeper.write_text("import time\ntime.sleep(60)\n")
@@ -337,8 +339,9 @@ def break_previews(world, monkeypatch, stalls=(), fails=()):  # noqa: F811
     async def run_json(run_id, mounts, script, payload, timeout):
         if script.name == "files.py":
             asked.append(payload["action"])
-            if len(asked) in stalls:  # still busy after two seconds
-                script, timeout = sleeper, 2 - sandbox.STARTUP_GRACE
+            if len(asked) in stalls:
+                script = sleeper
+                timeout = limit - sandbox.STARTUP_GRACE if limit else timeout
             elif len(asked) in fails:
                 script = broken
         return await real(run_id, mounts, script, payload, timeout)
@@ -348,7 +351,9 @@ def break_previews(world, monkeypatch, stalls=(), fails=()):  # noqa: F811
 
 
 async def containers_of(events):
-    label = f"label={sandbox.LABEL}={events[0]['run_id']}"
+    run_id = events[-1]["run_id"]  # the first event is the user's message, which has none
+    assert run_id
+    label = f"label={sandbox.LABEL}={run_id}"
     return (await sandbox._docker("ps", "-aq", "--filter", label))[1].split()
 
 
@@ -361,7 +366,7 @@ async def containers_of(events):
     ],
 )
 async def test_a_stalled_preview_is_asked_for_once_more(world, monkeypatch, caplog, stalls, asked, end):  # noqa: F811
-    seen = break_previews(world, monkeypatch, stalls)
+    seen = break_previews(world, monkeypatch, stalls, limit=2)
     world.behave(script())
     events = await world.say(await world.chat("build"), "만들어 줘")
     assert pick(events, end) and seen == asked
@@ -374,6 +379,5 @@ async def test_a_failed_preview_ends_the_others(world, monkeypatch):  # noqa: F8
     world.behave(script())
     events = await world.say(await world.chat("build"), "만들어 줘")
     assert "ValueError" in pick(events, "run_failed")[0]["message"]
-    assert await containers_of(events) == []
-    await asyncio.sleep(3)  # longer than the other preview was given
+    # The other preview had plenty of time left, so it was ended together with the run.
     assert seen == ["list", "preview", "preview"] and await containers_of(events) == []
