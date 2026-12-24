@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import BatchPanel from "@/app/components/harness/BatchPanel";
@@ -34,7 +34,6 @@ const check = (changes: Partial<ExportCheck> = {}): ExportCheck => ({
   left_out: 1,
   blocked: [],
   review: [],
-  more: 0,
   unchecked: [],
   words: [],
   seen: "s",
@@ -97,6 +96,29 @@ describe("VersionList", () => {
     expect(button.disabled).toBe(false);
   });
 
+  it("shows the new findings when the download is refused", async () => {
+    const found = (text: string) => check({ review: [{ file: "f", kind: "실제 파일에 있는 값", text }], seen: text });
+    vi.spyOn(harnessApi, "checkExport").mockResolvedValueOnce(found("한빛상사")).mockResolvedValue(found("두리물산"));
+    const refusal = new Response(JSON.stringify({ detail: "검사 결과를 먼저 확인해 주세요." }), { status: 409 });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(refusal);
+    let said = "";
+    const refused = (request: () => Promise<unknown>) =>
+      request().then(
+        () => true,
+        (err: Error) => {
+          said = err.message;
+          return false;
+        }
+      );
+    render(<VersionList versions={versions} act={refused} onStart={vi.fn()} />);
+    await userEvent.click(screen.getAllByText("내보내기")[0]);
+    await userEvent.click(await screen.findByRole("checkbox"));
+    await userEvent.click(screen.getByText("내려받기"));
+    await screen.findByText("두리물산");
+    expect(said).toBe("검사 결과를 먼저 확인해 주세요.");
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  });
+
   it("offers no download when a credential was found", async () => {
     const blocked = [{ file: "tools/a.py", kind: "API 키나 토큰", text: "" }];
     vi.spyOn(harnessApi, "checkExport").mockResolvedValue(check({ blocked }));
@@ -147,7 +169,7 @@ describe("BatchPanel", () => {
     vi.spyOn(harnessApi, "batches").mockResolvedValue([]);
     const start = vi.spyOn(harnessApi, "startBatch").mockResolvedValue(batch());
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    render(<BatchPanel harnessId="h" versions={versions} />);
+    render(<BatchPanel harnessId="h" versions={[versions[0], version(1, { tests: 5 })]} />);
     await userEvent.click(screen.getByText("실제 모델 5건"));
     expect(start).not.toHaveBeenCalled();
     await userEvent.click(screen.getByText("모의 100건 (모델 없음)"));
@@ -156,6 +178,8 @@ describe("BatchPanel", () => {
     confirm.mockReturnValue(true);
     await userEvent.click(screen.getByText("다른 버전과 비교"));
     expect(start).toHaveBeenLastCalledWith("compare", "v2", "v1");
+    expect(confirm.mock.calls[0][0]).toContain("5건");
+    expect(confirm.mock.calls[1][0]).toContain("최대 14건");
   });
 
   it("lists what came out differently", async () => {
@@ -206,6 +230,24 @@ describe("RunPanel", () => {
 });
 
 describe("HarnessSidebar", () => {
+  it("asks for the status only once while it keeps refreshing", async () => {
+    vi.useFakeTimers();
+    try {
+      const status = vi
+        .spyOn(harnessApi, "status")
+        .mockResolvedValue({ enabled: true, ready: true, model: "m", problems: [] });
+      const list = vi.spyOn(harnessApi, "harnesses").mockResolvedValue([]);
+      vi.spyOn(harnessApi, "chats").mockResolvedValue([]);
+      vi.spyOn(harnessApi, "hooks").mockResolvedValue([]);
+      render(<HarnessSidebar />);
+      await act(() => vi.advanceTimersByTimeAsync(35000));
+      expect(list).toHaveBeenCalledTimes(4);
+      expect(status).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("groups versions, skills, hooks and history under each harness", async () => {
     const chat = (id: string, changes: Partial<HarnessChat>) =>
       ({ id, mode: "work", title: id, running: false, hook: null, harness_id: "h", ...changes }) as HarnessChat;

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { harnessApi, type HarnessChat, type HarnessItem, type HookItem } from "@/lib/harness";
@@ -43,12 +43,15 @@ export default function HarnessSidebar() {
   const [hooks, setHooks] = useState<HookItem[]>([]);
   const [chats, setChats] = useState<HarnessChat[]>([]);
   const [error, setError] = useState("");
+  // The status check starts programs on the Mac, so it is not repeated once it said yes.
+  const enabled = useRef(false);
 
   useEffect(() => {
     let stopped = false;
     const load = async () => {
       try {
-        if (!(await harnessApi.status()).enabled) return;
+        if (!enabled.current) enabled.current = (await harnessApi.status()).enabled;
+        if (!enabled.current || stopped) return;
         const found = await Promise.all([harnessApi.harnesses(), harnessApi.hooks(), harnessApi.chats()]);
         if (stopped) return;
         setItems(found[0]);

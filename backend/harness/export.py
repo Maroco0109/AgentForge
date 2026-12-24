@@ -33,7 +33,13 @@ from .bundle import Harness
 from .errors import ServiceError
 
 MAX_FILES, MAX_BYTES, MAX_VALUES = 30, 2 * 1024 * 1024, 50_000
-SHOWN = 30
+# A whole cell that is only a date, perhaps with a time. A longer number that starts like a year is
+# an account or order number.
+DATE = re.compile(
+    r"(19|20)\d\d((0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])?"
+    r"|\s?[-./년]\s?(0?[1-9]|1[0-2])(\s?[-./월]\s?(0?[1-9]|[12]\d|3[01]))?\s?[.월일]?)"
+    r"([T\s]\s?\d{1,2}:\d\d(:\d\d([.,]\d+)?)?)?"
+)
 
 # Any of these means a key that works somewhere, so the export stops. Korean text may touch them,
 # so they start where no English letter or digit comes before, and not at a word boundary.
@@ -88,9 +94,8 @@ class Export:
         return {
             "name": self.name,
             "left_out": self.left_out,
-            "blocked": self.blocked[:SHOWN],
-            "review": self.review[:SHOWN],
-            "more": max(0, len(self.review) - SHOWN),
+            "blocked": self.blocked,
+            "review": self.review,  # all of it, because `seen` says that the owner saw all of it
             "unchecked": self.unchecked,
             "words": self.words,
             "seen": self.seen,
@@ -184,7 +189,7 @@ def _found(patterns: dict[str, str], path: str, content: str, show: bool) -> lis
     found = []
     for kind, pattern in patterns.items():
         for text in dict.fromkeys(m.group(0) for m in re.finditer(pattern, content)):
-            found.append({"file": path, "kind": kind, "text": text[:80] if show else ""})
+            found.append({"file": path, "kind": kind, "text": text if show else ""})
     return found
 
 
@@ -250,8 +255,7 @@ def _json_leaves(text: str, lines: list[str]) -> Iterator[str]:
 def _telling(cell: str) -> bool:
     if re.fullmatch(r"[\d\s.,:/년월일T-]*", cell):
         digits = re.sub(r"\D", "", cell)
-        looks_like_date = re.match(r"(19|20)\d\d\D?(0?[1-9]|1[0-2])\D?([0-3]?\d)?", cell)
-        return len(digits) >= 6 and not looks_like_date
+        return len(digits) >= 6 and not DATE.fullmatch(cell)
     return 3 <= len(cell) <= 200
 
 

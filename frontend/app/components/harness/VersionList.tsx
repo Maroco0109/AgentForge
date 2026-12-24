@@ -13,12 +13,22 @@ interface ExportBoxProps {
   check: ExportCheck;
   act: Act;
   onClose: () => void;
+  onChecked: (check: ExportCheck) => void;
 }
 
-function ExportBox({ versionId, check, act, onClose }: ExportBoxProps) {
+function ExportBox({ versionId, check, act, onClose, onChecked }: ExportBoxProps) {
   const [agreed, setAgreed] = useState(false);
   const needsLook = check.review.length + check.unchecked.length + check.words.length > 0;
   const blocked = check.blocked.length > 0;
+  const take = async () => {
+    try {
+      await downloadExport(versionId, check);
+    } catch (err) {
+      // The findings may have changed since, so show them as they are now.
+      await harnessApi.checkExport(versionId).then(onChecked, () => {});
+      throw err;
+    }
+  };
   return (
     <div className="mt-3 space-y-2 rounded border border-gray-700 p-3 text-xs text-gray-300">
       {check.left_out > 0 && <p>직접 넣은 예시 {check.left_out}건은 업무 데이터일 수 있어 빼고 내보냅니다.</p>}
@@ -50,7 +60,6 @@ function ExportBox({ versionId, check, act, onClose }: ExportBoxProps) {
               </li>
             ))}
           </ul>
-          {check.more > 0 && <p>그 밖에 {check.more}건이 더 있습니다.</p>}
           {check.unchecked.map((folder) => (
             <p key={folder} className="break-all">
               읽지 못해 비교하지 못한 입력 폴더: {folder}
@@ -73,7 +82,7 @@ function ExportBox({ versionId, check, act, onClose }: ExportBoxProps) {
           <button
             disabled={needsLook && !agreed}
             onClick={async () => {
-              if (await act(() => downloadExport(versionId, check))) onClose();
+              if (await act(take)) onClose();
             }}
             className="rounded bg-primary-600 px-3 py-1.5 text-white hover:bg-primary-700 disabled:bg-gray-700"
           >
@@ -148,6 +157,7 @@ export default function VersionList({ versions, act, onStart }: VersionListProps
               check={open.check}
               act={act}
               onClose={() => setOpen(null)}
+              onChecked={(check) => setOpen((now) => (now?.id === item.version_id ? { ...now, check } : now))}
             />
           )}
         </li>

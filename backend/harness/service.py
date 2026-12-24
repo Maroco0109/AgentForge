@@ -462,10 +462,10 @@ class HarnessService:
             export.prepare, harness, row.slug, number, version.report, folders
         )
 
-    async def skills(self, user_id: uuid.UUID) -> dict[uuid.UUID, list[dict]]:
+    async def skills(self, items: list[dict]) -> dict[uuid.UUID, list[dict]]:
         """Skills of the versions in use, by harness. A version that cannot be read has none."""
         found = {}
-        for item in await self.harnesses(user_id):
+        for item in items:
             if not item["current"]:
                 continue
             try:
@@ -478,10 +478,12 @@ class HarnessService:
     async def chat_harnesses(self, chats: list[HarnessChat]) -> dict[uuid.UUID, uuid.UUID]:
         """Which harness each chat belongs to. A build chat has none until it is approved."""
         used = {c.id: c.version_id or c.state.get("approved_version") for c in chats}
+        used = {c: uuid.UUID(str(v)) for c, v in used.items() if v}
         async with self.sessions() as db:
-            rows = await db.execute(select(HarnessVersion.id, HarnessVersion.harness_id))
-            owners = {str(v): h for v, h in rows.all()}
-        return {c: owners[str(v)] for c, v in used.items() if str(v) in owners}
+            query = select(HarnessVersion.id, HarnessVersion.harness_id)
+            rows = await db.execute(query.where(HarnessVersion.id.in_(set(used.values()))))
+            owners = dict(rows.tuples().all())
+        return {c: owners[v] for c, v in used.items() if v in owners}
 
     async def harnesses(self, user_id: uuid.UUID) -> list[dict]:
         async with self.sessions() as db:
@@ -514,7 +516,7 @@ class HarnessService:
         if not harness:
             raise ServiceError("승인된 하네스를 찾을 수 없습니다. 다시 골라 주세요.", 404)
         root = bundle.version_dir(harness.slug, version.number)
-        content = bundle.load(root, version.content_hash)
+        content = await asyncio.to_thread(bundle.load, root, version.content_hash)
         return content, root, version.content_hash, version.number
 
     # --- a new version -----------------------------------------------------

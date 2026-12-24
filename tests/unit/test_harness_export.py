@@ -132,7 +132,11 @@ def test_a_number_is_found_without_its_commas(tmp_path):
 
 def test_common_words_are_named_and_need_a_look(tmp_path):
     made = prepare(
-        sample(rules=["공급가액이 없으면 묻는다."]), "sum", 1, {}, in_folder(tmp_path, "공급가액,비고란\n1,x\n")
+        sample(rules=["공급가액이 없으면 묻는다."]),
+        "sum",
+        1,
+        {},
+        in_folder(tmp_path, "공급가액,비고란\n1,x\n"),
     )
     assert (made.review, made.view()["words"]) == ([], ["공급가액"])
     with pytest.raises(ServiceError):
@@ -149,8 +153,16 @@ def test_a_folder_with_too_many_values_is_reported_not_fatal(tmp_path):
 def test_keys_and_passwords_next_to_korean_text():
     made = prepare(sample(rules=[f"키는{FAKE_KEY}이다"]), "sum", 1, {}, [])
     assert made.blocked
-    for text in ("비밀번호: hunter2222", "password=hunter2222", "암호는 hunter2222", "token: 'abcdefgh'",
-                 "비밀번호는 'hunter2222'", "비밀번호: abcdefgh", "password is hunter2222", "pw: hunter2222"):
+    for text in (
+        "비밀번호: hunter2222",
+        "password=hunter2222",
+        "암호는 hunter2222",
+        "token: 'abcdefgh'",
+        "비밀번호는 'hunter2222'",
+        "비밀번호: abcdefgh",
+        "password is hunter2222",
+        "pw: hunter2222",
+    ):
         made = prepare(sample(rules=[text]), "sum", 1, {}, [])
         assert "비밀번호로 보이는 값" in {r["kind"] for r in made.review}, text
 
@@ -189,3 +201,40 @@ def test_large_folders_and_long_strings_are_checked_quickly(tmp_path):
 def test_times_are_not_taken_for_names(tmp_path):
     folders = in_folder(tmp_path, "이름표,시작\n가나다,09:30\n라마바,12:10\n")
     assert prepare(sample(rules=["09:00부터 12:00까지만 센다."]), "sum", 1, {}, folders).words == []
+
+
+@pytest.mark.parametrize(
+    "number",
+    ["2012345678", "1987654321", "200512349876", "2001-12-345678", "2012300", "20261224093000"],
+)
+def test_a_long_number_that_starts_like_a_year_is_not_a_date(tmp_path, number):
+    folders = in_folder(tmp_path, f"거래처,계좌\n가나,{number}\n")
+    made = prepare(sample(rules=[f"{number} 계좌는 뺀다."]), "sum", 1, {}, folders)
+    assert [r["text"] for r in made.review] == [number]
+
+
+@pytest.mark.parametrize(
+    "date",
+    [
+        "2026-12-24",
+        "2026.12.24.",
+        "2026/1/2",
+        "20261224",
+        "202612",
+        "2026년 12월 24일",
+        "2026년 12월",
+    ]
+    + ["2026-12-24 09:30", "20261224 09:30", "2026-12-24T09:30:15"],
+)
+def test_dates_are_not_taken_for_private_values(tmp_path, date):
+    folders = in_folder(tmp_path, f"거래처,날짜\n가나,{date}\n")
+    assert prepare(sample(rules=[f"{date} 이후만 센다."]), "sum", 1, {}, folders).review == []
+
+
+def test_the_owner_is_shown_everything_that_seen_stands_for(tmp_path):
+    names = [f"거래처이름{n:03d}" for n in range(60)]
+    long = "password=" + "x1" * 60
+    folders = in_folder(tmp_path, "거래처\n" + "\n".join(names) + "\n")
+    code = "# " + " ".join(names) + f"\n# {long}\n" + SUM_TOOL
+    view = prepare(sample(tools=tool(code)), "sum", 1, {}, folders).view()
+    assert {*names, long} <= {r["text"] for r in view["review"]}

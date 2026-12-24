@@ -529,10 +529,10 @@ async def approve_harness(
 async def list_harnesses(
     service: HarnessService = Depends(get_service), user: User = Depends(get_current_user)
 ) -> list[dict]:
-    skills = await service.skills(user.id)
+    items = await service.harnesses(user.id)
+    skills = await service.skills(items)
     return [
-        item | {"skills": skills.get(item["id"], []) if item["current"] else []}
-        for item in await service.harnesses(user.id)
+        item | {"skills": skills.get(item["id"], []) if item["current"] else []} for item in items
     ]
 
 

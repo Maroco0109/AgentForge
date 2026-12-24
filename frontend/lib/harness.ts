@@ -209,7 +209,6 @@ export interface ExportCheck {
   left_out: number;
   blocked: Finding[];
   review: Finding[];
-  more: number;
   unchecked: string[];
   /** Column names and two-letter words that are also in the input files. */
   words: string[];
@@ -303,7 +302,10 @@ async function download(path: string, filename: string): Promise<void> {
   const response = await fetch(`${API_URL}${BASE}${path}`, {
     headers: { Authorization: `Bearer ${getAccessToken() ?? ""}` },
   });
-  if (!response.ok) throw new Error("파일을 내려받지 못했습니다.");
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => null))?.detail;
+    throw new Error(typeof detail === "string" ? detail : "파일을 내려받지 못했습니다.");
+  }
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement("a");
   link.href = url;

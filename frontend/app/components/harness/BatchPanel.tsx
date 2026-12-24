@@ -179,7 +179,12 @@ export default function BatchPanel({ harnessId, versions }: { harnessId: string;
     setBusy(false);
   };
   const start = (kind: BatchKind) => {
-    if (kind !== "mock" && !window.confirm("실제 모델을 불러 구독 사용량을 씁니다. 시작할까요?")) return;
+    // A comparison runs tests of the newer version, once on each version.
+    const pair = versions.filter((item) => item.version_id === version || item.version_id === against);
+    const newer = pair.reduce((a, b) => (b.version > a.version ? b : a), pair[0]);
+    const calls = kind === "live" ? "5건" : `최대 ${2 * (newer?.tests ?? 0)}건`;
+    const question = `실제 모델에 ${calls}을 요청해 구독 사용량을 씁니다. 시작할까요?`;
+    if (kind !== "mock" && !window.confirm(question)) return;
     act(() => harnessApi.startBatch(kind, version, kind === "compare" ? against : undefined));
   };
   const select = "rounded border border-gray-700 bg-gray-950 px-2 py-1.5 text-xs text-gray-200";
