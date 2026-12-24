@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import signal
 import subprocess
 import uuid
 
@@ -200,6 +201,23 @@ async def test_tool_server_needs_the_token_of_an_active_run(make_box):
             assert (await http.post(access.url, json=body, headers=headers)).status_code == 401
     finally:
         await server.stop()
+
+
+async def test_the_tool_server_leaves_ctrl_c_to_the_app():
+    before = [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)]
+    server = ToolServer()
+    await server.start()
+    try:
+        assert [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)] == before
+    finally:
+        await server.stop()
+
+
+async def test_the_log_has_the_real_row_count_of_a_long_table(make_box):
+    box = make_box("print('{\"totals\": [' + ', '.join(['[\"A\", 1]'] * 250) + '], \"missing\": []}')")
+    answer = await box.call("sum_invoices", ARGS)
+    assert len(answer["tables"]["totals"]) == 201 and answer["tables"]["totals"][-1] == ["... 외 50행"]
+    assert box.events[-1][1]["row_counts"] == {"totals": 250, "missing": 0}
 
 
 async def test_a_call_that_was_being_recorded_does_not_run_after_close(make_box):

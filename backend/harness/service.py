@@ -1,7 +1,9 @@
 """Chats, background runs, events and approvals of the harness builder."""
 
 import asyncio
+import fcntl
 import logging
+import os
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
@@ -74,8 +76,40 @@ class HarnessService:
         self._state_lock = asyncio.Lock()
         self.hooks = Hooks(self)
         self.batches = Batches(self)
+        # Chats whose run the user is ending. Any other cancel means the app is closing.
+        self._asked: set[uuid.UUID] = set()
+        self._home_lock: int | None = None
+
+    def _claim_home(self) -> None:
+        """A second process would end the runs of the first one as leftovers of a crash."""
+        home = bundle.home()
+        home.mkdir(parents=True, exist_ok=True)
+        lock = os.open(home / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(lock)
+            raise RuntimeError(
+                f"다른 AgentForge가 {home}을 쓰고 있습니다. 하네스 빌더는 프로세스 하나로만 "
+                "실행합니다. 먼저 켠 앱을 끄거나 --workers 옵션을 빼 주세요."
+            ) from None
+        self._home_lock = lock
+
+    def _release_home(self) -> None:
+        if self._home_lock is not None:
+            os.close(self._home_lock)
+            self._home_lock = None
 
     async def start(self) -> None:
+        self._claim_home()
+        try:
+            await self._start()
+        except BaseException:
+            await self.server.stop()
+            self._release_home()
+            raise
+
+    async def _start(self) -> None:
         await self.server.start()
         async with self.sessions() as db:
             running = (
@@ -107,6 +141,7 @@ class HarnessService:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await self.server.stop()
+        self._release_home()
 
     async def status(self) -> dict:
         login, docker = await asyncio.gather(claude_client.login_problem(), sandbox.problem())
@@ -220,21 +255,29 @@ class HarnessService:
         task = self.tasks.get(chat_id)
         if task is None:
             return False
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        self._asked.add(chat_id)
+        try:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        finally:
+            self._asked.discard(chat_id)
         return True
 
     async def _execute(
         self, chat_id: uuid.UUID, kind: str, job: Job, content_hash: str | None
     ) -> None:
         run_id, started = uuid.uuid4(), time.monotonic()
-        result = RunResult("cancelled", "실행을 취소했습니다.")
+        result = RunResult("interrupted", "앱이 종료되어 중단되었습니다.")
         try:
             async with self.sessions() as db:
                 db.add(HarnessRun(id=run_id, chat_id=chat_id, kind=kind, content_hash=content_hash))
                 await db.commit()
             await self.record(chat_id, "run_started", {"kind": kind}, run_id)
             result = await job(RunContext(self, chat_id, run_id))
+        except asyncio.CancelledError:
+            if chat_id in self._asked:
+                result = RunResult("cancelled", "실행을 취소했습니다.")
+            raise
         except claude_client.ClaudeError as exc:
             reply = exc.reply or claude_client.Reply()
             result = RunResult("failed", str(exc), reply.model or None, reply.usage)
@@ -264,7 +307,7 @@ class HarnessService:
             }
             await db.execute(update(HarnessRun).where(HarnessRun.id == run_id).values(**values))
             await db.commit()
-        failed = result.status in ("failed", "cancelled")
+        failed = result.status in ("failed", "cancelled", "interrupted")
         data = {"status": result.status, "seconds": seconds, "message": result.reason}
         await self.record(
             chat_id,

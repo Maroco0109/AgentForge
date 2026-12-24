@@ -4,7 +4,7 @@ import asyncio
 import json
 import secrets
 import socket
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 
 import uvicorn
 from starlette.applications import Starlette
@@ -14,6 +14,13 @@ from starlette.routing import Route
 
 from .claude_client import McpAccess
 from .toolbox import Toolbox
+
+
+class _Server(uvicorn.Server):
+    """Ctrl+C belongs to the app's own server, which then stops this one."""
+
+    def capture_signals(self):
+        return nullcontext()
 
 
 class ToolServer:
@@ -29,8 +36,7 @@ class ToolServer:
         sock.bind(("127.0.0.1", 0))
         self.url = f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
         config = uvicorn.Config(self.app, log_level="warning", access_log=False, lifespan="off")
-        self._server = uvicorn.Server(config)
-        self._server.install_signal_handlers = lambda: None
+        self._server = _Server(config)
         self._task = asyncio.create_task(self._server.serve(sockets=[sock]))
         while not self._server.started:
             if self._task.done():

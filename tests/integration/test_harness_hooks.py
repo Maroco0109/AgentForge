@@ -5,6 +5,7 @@ import os
 import uuid
 from datetime import datetime, timedelta
 
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select, update
@@ -360,6 +361,27 @@ async def test_a_result_saved_before_a_question_counts(world, clock):  # noqa: F
     assert await runs(world) == [("done", None)]
 
 
+@pytest.mark.parametrize("forced", [False, True])
+async def test_closing_the_app_is_not_a_cancel_by_the_user(world, clock, forced):  # noqa: F811
+    await turn_on(world, SCHEDULED)
+    world.behave(script("def work(p, s, call):\n    note('system', s)\n    time.sleep(30)\n    return ''\n"))
+    await clock.to(MONDAY)
+    [chat] = await chats_of_hook(world)
+    while not world.log("system"):
+        await asyncio.sleep(0.05)
+    if forced:  # Ctrl+C twice: the event loop ends without stop()
+        world.service.tasks[chat.id].cancel()
+        await clock.idle()
+    else:
+        await world.service.stop()
+    reason = "앱이 종료되어 중단되었습니다."
+    assert await runs(world) == [("interrupted", reason)]
+    [run] = (await shown(world))["runs"]
+    assert run["can_rerun"]
+    [failed] = pick(await world.settle(str(chat.id)), "run_failed")
+    assert (failed["status"], failed["message"]) == ("interrupted", reason)
+
+
 async def test_a_restart_keeps_hooks_and_interrupts_runs(world, clock):  # noqa: F811
     await turn_on(world, SCHEDULED)
     row = await world.service.hooks._owned(world.owner.id, uuid.UUID((await shown(world))["hook_id"]))
@@ -368,6 +390,7 @@ async def test_a_restart_keeps_hooks_and_interrupts_runs(world, clock):  # noqa:
             db.add(HarnessHookRun(hook_id=row.id, event_key=key, due_at=clock.at, status=status,
                                   input_dir=row.input_dir, changed_at=clock.at))
             await db.commit()
+    await world.service.stop()
     service = HarnessService(world.service.sessions)
     clock.use(service)
     await service.start()

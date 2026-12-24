@@ -135,11 +135,26 @@ async def test_restart_marks_unfinished_runs(world):  # noqa: F811
     async with world.service.sessions() as db:
         db.add(HarnessRun(chat_id=uuid.UUID(chat), kind="work"))
         await db.commit()
+    await world.service.stop()
     second = HarnessService(world.service.sessions)
     await second.start()
     await second.stop()
     events = await world.settle(chat)
     assert events[-1]["data"]["status"] == "interrupted"
+
+
+async def test_a_second_process_does_not_start(world):  # noqa: F811
+    chat = await world.chat(version_id=await world.publish())
+    async with world.service.sessions() as db:
+        db.add(HarnessRun(chat_id=uuid.UUID(chat), kind="work"))
+        await db.commit()
+    second = HarnessService(world.service.sessions)
+    with pytest.raises(RuntimeError, match="프로세스 하나"):
+        await second.start()
+    assert not pick(await world.settle(chat), "run_failed"), "the run of the first one goes on"
+    await world.service.stop()
+    await second.start()
+    await second.stop()
 
 
 async def test_only_the_owner_and_only_when_enabled(world):  # noqa: F811
