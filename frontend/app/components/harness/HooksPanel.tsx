@@ -23,10 +23,10 @@ const RUN: Record<string, string> = {
 };
 const REFRESH_MS = 10000;
 
-/** Show a UTC time the way the owner's schedule is written. */
-export function seoulTime(value: string): string {
+/** Show a UTC time in the time zone the hook's schedule is written in. */
+export function hookTime(value: string, timeZone: string): string {
   return new Intl.DateTimeFormat("ko-KR", {
-    timeZone: "Asia/Seoul",
+    timeZone,
     month: "long",
     day: "numeric",
     weekday: "short",
@@ -38,12 +38,12 @@ export function seoulTime(value: string): string {
 
 type Act = (request: () => Promise<unknown>) => Promise<void>;
 
-function RunRow({ run, act }: { run: HookRun; act: Act }) {
+function RunRow({ run, timeZone, act }: { run: HookRun; timeZone: string; act: Act }) {
   return (
     <li className="text-xs text-gray-400">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span>
-          {seoulTime(run.due_at)} · {RUN[run.status] ?? run.status}
+          {hookTime(run.due_at, timeZone)} · {RUN[run.status] ?? run.status}
         </span>
         {run.chat_id && (
           <Link href={`/harness/${run.chat_id}`} className="text-primary-400 hover:text-primary-300">
@@ -102,7 +102,7 @@ function HookCard({ hook, act }: { hook: HookItem; act: Act }) {
       {hook.problem && <p className="text-xs text-red-400">{hook.problem}</p>}
       {hook.request && <p className="text-xs text-gray-400">보낼 요청: {hook.request}</p>}
       {hook.next_run_at && (
-        <p className="text-xs text-gray-300">다음 실행: {seoulTime(hook.next_run_at)}</p>
+        <p className="text-xs text-gray-300">다음 실행: {hookTime(hook.next_run_at, hook.timezone)}</p>
       )}
       {hook.input_dir && <p className="break-all text-xs text-gray-500">읽는 폴더: {hook.input_dir}</p>}
       {hook.newer && (
@@ -167,7 +167,7 @@ function HookCard({ hook, act }: { hook: HookItem; act: Act }) {
       {hook.runs.length > 0 && (
         <ul className="space-y-1 border-t border-gray-800 pt-2">
           {hook.runs.map((run) => (
-            <RunRow key={run.id} run={run} act={act} />
+            <RunRow key={run.id} run={run} timeZone={hook.timezone} act={act} />
           ))}
         </ul>
       )}

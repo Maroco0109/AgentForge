@@ -114,6 +114,7 @@ export interface HookItem {
   hook_id: string | null;
   input_dir: string | null;
   next_run_at: string | null;
+  timezone: string;
   newer: { version: number; version_id: string } | null;
   runs: HookRun[];
 }

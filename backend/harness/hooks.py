@@ -275,8 +275,7 @@ class Hooks:
         if row.status != "queued" or self.service.tasks:
             return
         _, definition = await self._definition(hook)
-        zone = definition.schedule.timezone if definition.schedule else DEFAULT_ZONE
-        at = local(row.due_at, zone)
+        at = local(row.due_at, _zone(definition))
         async with self.sessions() as db:
             chat = HarnessChat(
                 user_id=owner.user_id,
@@ -295,11 +294,13 @@ class Hooks:
             )
             db.add(chat)
             await db.flush()
-            await db.execute(
+            taken = await db.execute(
                 update(HarnessHookRun)
-                .where(HarnessHookRun.id == row.id)
+                .where(HarnessHookRun.id == row.id, HarnessHookRun.status == "queued")
                 .values(status="running", reason=None, chat_id=chat.id, changed_at=self.now())
             )
+            if not taken.rowcount:
+                return  # no longer waiting, so the new chat is not kept either
             await db.commit()
         data = {"text": definition.request, "hook": definition.title, "when": definition.when()}
         await self.service.record(chat.id, "user_message", data)
@@ -499,6 +500,7 @@ class Hooks:
                         "title": definition.title if definition else key,
                         "request": definition.request if definition else "",
                         "when": definition.when() if definition else "",
+                        "timezone": _zone(definition),
                         "problem": problem,
                         "version": number,
                         "version_id": row.version_id if row else version.id,
@@ -570,6 +572,11 @@ async def _expire_approvals(db, chat_ids: list[uuid.UUID]) -> None:
         .where(HarnessApproval.chat_id.in_(chat_ids), HarnessApproval.status == "pending")
         .values(status="expired")
     )
+
+
+def _zone(definition: bundle.Hook | None) -> str:
+    """The zone the times of a hook are written in."""
+    return definition.schedule.timezone if definition and definition.schedule else DEFAULT_ZONE
 
 
 def _next(definition: bundle.Hook, after: datetime) -> datetime:

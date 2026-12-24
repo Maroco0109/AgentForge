@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import AnswerEditor from "@/app/components/harness/AnswerEditor";
 import BuildPanel from "@/app/components/harness/BuildPanel";
 import ChatLog from "@/app/components/harness/ChatLog";
-import HooksPanel, { seoulTime } from "@/app/components/harness/HooksPanel";
+import HooksPanel, { hookTime } from "@/app/components/harness/HooksPanel";
 import {
   harnessApi,
   parseCell,
@@ -292,13 +292,22 @@ describe("HooksPanel", () => {
     hook_id: null,
     input_dir: null,
     next_run_at: null,
+    timezone: "Asia/Seoul",
     newer: null,
     runs: [],
     ...changes,
   });
 
-  it("shows the time of Seoul", () => {
-    expect(seoulTime("2026-12-28T00:00:00Z")).toMatch(/12월 28일.*월.*09:00/);
+  it("shows times in the zone of the schedule", async () => {
+    expect(hookTime("2026-12-28T00:00:00Z", "Asia/Seoul")).toMatch(/12월 28일.*월.*09:00/);
+    const runs = [
+      { id: "r", due_at: "2026-12-21T14:00:00Z", status: "done", reason: null, chat_id: null, can_rerun: false, can_skip: false },
+    ];
+    const abroad = hook({ state: "active", hook_id: "k", timezone: "America/New_York", next_run_at: "2026-12-28T14:00:00Z", runs });
+    vi.spyOn(harnessApi, "hooks").mockResolvedValue([abroad]);
+    render(<HooksPanel />);
+    expect((await screen.findByText(/다음 실행/)).textContent).toMatch(/12월 28일.*09:00/);
+    expect(screen.getByText(/완료/).textContent).toMatch(/12월 21일.*09:00/);
   });
 
   it("turns a schedule on only with a folder", async () => {

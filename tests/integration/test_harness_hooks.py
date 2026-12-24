@@ -132,6 +132,37 @@ async def test_a_schedule_runs_once_in_its_own_folder(world, clock):  # noqa: F8
     assert [s for s, _ in await runs(world)] == ["done", "done"]
 
 
+async def test_a_run_that_stopped_waiting_does_not_start(world, clock, monkeypatch):  # noqa: F811
+    await turn_on(world, SCHEDULED)
+    hooks = world.service.hooks
+    read = hooks._definition
+
+    async def dropped_meanwhile(hook):
+        async with world.service.sessions() as db:
+            await db.execute(update(HarnessHookRun).values(status="cancelled"))
+            await db.commit()
+        return await read(hook)
+
+    monkeypatch.setattr(hooks, "_definition", dropped_meanwhile)
+    await clock.to(MONDAY + timedelta(seconds=5))
+    await clock.idle()
+    assert await runs(world) == [("cancelled", None)]
+    assert await chats_of_hook(world) == [], "neither a run nor an empty chat is left"
+
+
+async def test_times_come_with_the_zone_of_the_schedule(world, clock):  # noqa: F811
+    abroad = SCHEDULED | {"schedule": WEEKLY | {"timezone": "America/New_York"}}
+    await turn_on(world, abroad)
+    hook = await shown(world)
+    assert hook["timezone"] == "America/New_York" and hook["next_run_at"] == "2026-12-28T14:00:00Z"
+
+
+async def test_a_build_chat_does_not_take_a_version(world):  # noqa: F811
+    body = {"mode": "build", "version_id": str(await world.publish())}
+    await world.call("POST", "/chats", 422, json=body)
+    await world.call("POST", "/chats", 201, json={"mode": "build"})
+
+
 async def test_missed_runs_wait_for_the_user(world, clock):  # noqa: F811
     await turn_on(world, SCHEDULED)
     await clock.to(MONDAY + timedelta(days=7, hours=5))

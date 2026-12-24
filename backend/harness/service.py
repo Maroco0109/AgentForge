@@ -152,8 +152,9 @@ class HarnessService:
         self, user_id: uuid.UUID, mode: str, version_id: uuid.UUID | None = None
     ) -> HarnessChat:
         title = "새 하네스 만들기"
-        if mode == "build":
-            version_id = None  # a new version starts from improve(), which picks the base itself
+        if mode == "build" and version_id:
+            # A new version starts from improve(), which picks the base itself.
+            raise ServiceError("새 버전은 승인한 하네스의 개선 대화에서 만들어 주세요.", 422)
         async with self.sessions() as db:
             if mode == "work":
                 row = version_id and await db.get(HarnessVersion, version_id)
