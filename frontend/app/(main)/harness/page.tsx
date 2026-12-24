@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { chatKind } from "@/app/components/harness/HarnessSidebar";
 import HooksPanel from "@/app/components/harness/HooksPanel";
 import {
   harnessApi,
@@ -90,19 +92,31 @@ export default function HarnessHomePage() {
           <h2 className="mb-3 text-sm font-semibold text-gray-400">승인한 하네스</h2>
           {harnesses.length === 0 && <p className="text-sm text-gray-500">아직 없습니다.</p>}
           <div className="space-y-2">
-            {harnesses.map((item) => (
-              <div
-                key={item.version_id}
-                className="flex items-center justify-between rounded-lg border border-gray-800 bg-gray-900 px-5 py-4"
-              >
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-gray-200">{item.title}</p>
-                  <p className="text-xs text-gray-500">
-                    버전 {item.version} · 테스트 {item.tests}건 통과
-                  </p>
-                </div>
-                <div className="flex flex-shrink-0 gap-2">
-                  {harnesses.find((other) => other.id === item.id) === item && (
+            {harnesses
+              .filter((item) => item.current)
+              .map((item) => (
+                <div
+                  key={item.version_id}
+                  className="flex items-center justify-between rounded-lg border border-gray-800 bg-gray-900 px-5 py-4"
+                >
+                  <div className="min-w-0">
+                    <Link
+                      href={`/harness/manage/${item.id}`}
+                      className="block truncate text-sm font-medium text-gray-200 hover:text-white"
+                    >
+                      {item.title}
+                    </Link>
+                    <p className="text-xs text-gray-500">
+                      버전 {item.version} 사용 중 · 테스트 {item.tests}건 통과
+                    </p>
+                  </div>
+                  <div className="flex flex-shrink-0 gap-2">
+                    <Link
+                      href={`/harness/manage/${item.id}`}
+                      className="rounded border border-gray-600 px-3 py-1.5 text-xs text-gray-200 hover:bg-gray-800"
+                    >
+                      관리
+                    </Link>
                     <button
                       disabled={busy || !status?.ready}
                       onClick={() => open(() => harnessApi.improve(item.id))}
@@ -110,17 +124,16 @@ export default function HarnessHomePage() {
                     >
                       반복 업무 추가
                     </button>
-                  )}
-                  <button
-                    disabled={busy || !status?.ready}
-                    onClick={() => open(() => harnessApi.createChat("work", item.version_id))}
-                    className="rounded border border-gray-600 px-3 py-1.5 text-xs text-gray-200 hover:bg-gray-800 disabled:text-gray-600"
-                  >
-                    업무 시작
-                  </button>
+                    <button
+                      disabled={busy || !status?.ready}
+                      onClick={() => open(() => harnessApi.createChat("work", item.version_id))}
+                      className="rounded border border-gray-600 px-3 py-1.5 text-xs text-gray-200 hover:bg-gray-800 disabled:text-gray-600"
+                    >
+                      업무 시작
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
           </div>
         </section>
 
@@ -143,7 +156,7 @@ export default function HarnessHomePage() {
               >
                 <span className="truncate text-sm text-gray-200">{chat.title}</span>
                 <span className="ml-4 flex-shrink-0 text-xs text-gray-500">
-                  {chat.running ? "진행 중" : chat.hook ? "자동 실행" : chat.mode === "build" ? "만들기" : "업무"}
+                  {chatKind(chat)}
                 </span>
               </button>
             ))}

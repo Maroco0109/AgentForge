@@ -293,7 +293,8 @@ describe("HooksPanel", () => {
     input_dir: null,
     next_run_at: null,
     timezone: "Asia/Seoul",
-    newer: null,
+    current_version: 2,
+    move_to: null,
     runs: [],
     ...changes,
   });
@@ -321,20 +322,29 @@ describe("HooksPanel", () => {
     expect(activate).toHaveBeenCalledWith("v2", "monday", "/data");
   });
 
-  it("lets the user decide a missed run and move to a newer version", async () => {
+  it("lets the user decide a missed run and move to the version in use", async () => {
     const runs = [
       { id: "r", due_at: "2026-12-28T00:00:00Z", status: "missed", reason: "잠자기", chat_id: null, can_rerun: true, can_skip: true },
     ];
-    const newer = { version: 3, version_id: "v3" };
-    const active = hook({ state: "active", hook_id: "k", input_dir: "/data", runs, newer });
+    const move_to = { version: 3, version_id: "v3" };
+    const active = hook({ state: "active", hook_id: "k", input_dir: "/data", runs, move_to });
     vi.spyOn(harnessApi, "hooks").mockResolvedValue([active]);
     const decide = vi.spyOn(harnessApi, "decideHookRun").mockResolvedValue({});
     const activate = vi.spyOn(harnessApi, "activateHook").mockResolvedValue({});
     render(<HooksPanel />);
     await userEvent.click(await screen.findByText("실행 안 함"));
     expect(decide).toHaveBeenCalledWith("r", false);
-    await userEvent.click(screen.getByText("새 버전으로 옮기기"));
+    await userEvent.click(screen.getByText("쓰는 버전으로 옮기기"));
     await userEvent.click(screen.getByText("버전 3에서 켜기"));
     expect(activate).toHaveBeenCalledWith("v3", "monday", "/data");
+  });
+
+  it("says when the version in use does not have a hook that still runs", async () => {
+    const left = hook({ state: "active", hook_id: "k", current_version: 1 });
+    vi.spyOn(harnessApi, "hooks").mockResolvedValue([left]);
+    render(<HooksPanel />);
+    await screen.findByText(/지금 쓰는 버전\(1\)에는 없는 자동 실행/);
+    expect(screen.queryByText("쓰는 버전으로 옮기기")).toBeNull();
+    expect(screen.getByText("해제")).toBeTruthy();
   });
 });
