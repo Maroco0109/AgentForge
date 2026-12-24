@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import BatchPanel from "@/app/components/harness/BatchPanel";
@@ -180,6 +180,24 @@ describe("BatchPanel", () => {
     expect(start).toHaveBeenLastCalledWith("compare", "v2", "v1");
     expect(confirm.mock.calls[0][0]).toContain("5건");
     expect(confirm.mock.calls[1][0]).toContain("최대 14건");
+  });
+
+  it("drops a load error after the next good load, but keeps why a request failed", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(harnessApi, "batches").mockRejectedValueOnce(new Error("연결 끊김")).mockResolvedValue([]);
+      vi.spyOn(harnessApi, "startBatch").mockRejectedValue(new Error("진행 중인 작업이 있음"));
+      render(<BatchPanel harnessId="h" versions={versions} />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(screen.getByRole("alert").textContent).toBe("연결 끊김");
+      await act(() => vi.advanceTimersByTimeAsync(16000));
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.click(screen.getByText("모의 100건 (모델 없음)"));
+      await act(() => vi.advanceTimersByTimeAsync(16000));
+      expect(screen.getByRole("alert").textContent).toBe("진행 중인 작업이 있음");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("lists what came out differently", async () => {

@@ -148,6 +148,8 @@ export default function BatchPanel({ harnessId, versions }: { harnessId: string;
   const [batches, setBatches] = useState<Batch[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Apart from `error`, so that the next good load clears only this one.
+  const [loadError, setLoadError] = useState("");
   const version = picked || inUse;
   const others = versions.filter((item) => item.version_id !== version);
   const against = others.some((item) => item.version_id === other) ? other : others[0]?.version_id;
@@ -156,8 +158,9 @@ export default function BatchPanel({ harnessId, versions }: { harnessId: string;
   const load = useCallback(async () => {
     try {
       setBatches(await harnessApi.batches(harnessId));
+      setLoadError("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "불러오지 못했습니다.");
+      setLoadError(err instanceof Error ? err.message : "불러오지 못했습니다.");
     }
   }, [harnessId]);
 
@@ -224,9 +227,9 @@ export default function BatchPanel({ harnessId, versions }: { harnessId: string;
           </>
         )}
       </div>
-      {error && (
+      {(error || loadError) && (
         <p role="alert" className="text-xs text-red-400">
-          {error}
+          {error || loadError}
         </p>
       )}
       {batches.map((batch) => (
