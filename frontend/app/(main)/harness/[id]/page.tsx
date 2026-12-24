@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import BuildPanel from "@/app/components/harness/BuildPanel";
 import ChatLog from "@/app/components/harness/ChatLog";
+import RunPanel from "@/app/components/harness/RunPanel";
 import WorkPanel from "@/app/components/harness/WorkPanel";
 import { useHarnessChat } from "@/app/components/harness/useHarnessChat";
 import { harnessApi, type BuildView, type WorkHarness } from "@/lib/harness";
@@ -51,7 +52,7 @@ export default function HarnessChatPage({ params }: { params: { id: string } }) 
     });
 
   return (
-    <div className="flex h-screen flex-none flex-col lg:flex-row">
+    <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex items-center gap-3 border-b border-gray-800 px-6 py-4">
           <Link href="/harness" className="text-sm text-gray-500 hover:text-gray-300">
@@ -148,7 +149,8 @@ export default function HarnessChatPage({ params }: { params: { id: string } }) 
         </footer>
       </div>
 
-      <aside className="max-h-[45vh] w-full overflow-y-auto border-t border-gray-800 bg-gray-900 lg:max-h-none lg:w-80 xl:w-[28rem] lg:border-l lg:border-t-0">
+      <aside className="max-h-[45vh] w-full overflow-y-auto border-t border-gray-800 bg-gray-900 lg:max-h-none lg:w-80 2xl:w-[28rem] lg:border-l lg:border-t-0">
+        <RunPanel events={events} running={running} />
         {mode === "build" ? (
           <BuildPanel
             chatId={params.id}

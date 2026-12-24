@@ -12,7 +12,7 @@ import {
 } from "@/lib/harness";
 import ResultTables from "./ResultTables";
 
-const TOOL_LABELS: Record<string, string> = {
+export const TOOL_LABELS: Record<string, string> = {
   list_files: "입력 파일 목록 확인",
   preview_file: "파일 구조 확인",
   read_skill: "스킬 읽기",
@@ -31,7 +31,7 @@ const TEST_LABELS: Record<string, string> = {
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 
-function activity(event: HarnessEvent): string | null {
+export function activity(event: HarnessEvent): string | null {
   const { kind, data } = event;
   const tool = text(data.tool);
   const label = TOOL_LABELS[tool] ?? `계산 도구 ${tool}`;
@@ -242,6 +242,7 @@ export default function ChatLog({
             return (
               <div
                 key={event.id}
+                id={`approval-${text(data.approval_id)}`}
                 className="rounded-lg border border-amber-700 bg-amber-950/40 p-4 text-sm"
               >
                 <p className="font-medium text-amber-200">승인이 필요합니다</p>

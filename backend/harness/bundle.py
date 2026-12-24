@@ -252,7 +252,7 @@ def same_tables(spec: list[TableSpec], left: dict, right: dict) -> bool:
     def canon(tables: dict) -> dict:
         return {
             t.name: sorted(
-                json.dumps([_canon(v) for v in row], ensure_ascii=False)
+                json.dumps([canon_cell(v) for v in row], ensure_ascii=False)
                 for row in tables.get(t.name, [])
             )
             for t in spec
@@ -261,7 +261,7 @@ def same_tables(spec: list[TableSpec], left: dict, right: dict) -> bool:
     return canon(left) == canon(right)
 
 
-def _canon(value: Any) -> Any:
+def canon_cell(value: Any) -> Any:
     if isinstance(value, str):
         return value.strip() or None  # an empty cell; a saved CSV cannot tell the two apart
     return None if value is None else round(float(value), 6)
@@ -280,7 +280,7 @@ def _dump(data: Any) -> str:
     return yaml.safe_dump(data, allow_unicode=True, sort_keys=False)
 
 
-def _write_files(root: Path, harness: Harness) -> None:
+def write_files(root: Path, harness: Harness) -> None:
     data = harness.model_dump(mode="json")
     parts: dict[str, str] = {
         "instructions.md": data.pop("instructions"),
@@ -341,7 +341,7 @@ def write_draft(harness: Harness, draft_id: str) -> tuple[Path, str]:
     root = home() / "drafts" / str(uuid.UUID(draft_id))
     staging = root.with_name(f".{root.name}.{uuid.uuid4().hex}")
     staging.mkdir(parents=True)
-    _write_files(staging, harness)
+    write_files(staging, harness)
     shutil.rmtree(root, ignore_errors=True)
     os.replace(staging, root)
     return root, content_hash(root)

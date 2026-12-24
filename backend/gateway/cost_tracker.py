@@ -1,6 +1,8 @@
 """Redis-based daily LLM cost tracking with circuit breaker."""
 
+import asyncio
 import logging
+import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -79,33 +81,72 @@ async def record_cost(user_id: str, cost: float) -> float:
     return new_total
 
 
-async def acquire_pipeline_lock(user_id: str) -> bool:
+LOCK_SECONDS = 300
+# Compare and act in one step, so a lock that has passed to someone else is never touched.
+RENEW = """
+if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("expire", KEYS[1], ARGV[2]) end
+return 0
+"""
+RELEASE = """
+if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) end
+return 0
+"""
+
+
+class PipelineLock:
+    """The per-user lock while it is held. It renews itself and only its owner releases it."""
+
+    def __init__(self, user_id: str, redis):
+        self.key, self.token = f"pipeline_lock:{user_id}", uuid.uuid4().hex
+        self.redis = redis
+        self.lost = False
+        self._renewing: asyncio.Task | None = None
+
+    def keep(self) -> None:
+        self._renewing = asyncio.create_task(self._renew())
+
+    async def _renew(self) -> None:
+        while True:
+            await asyncio.sleep(LOCK_SECONDS / 3)
+            try:
+                if not await self.redis.eval(RENEW, 1, self.key, self.token, LOCK_SECONDS):
+                    logger.warning("Pipeline lock was lost while it was in use")
+                    self.lost = True
+                    return
+            except Exception:
+                logger.warning("Failed to renew pipeline lock", exc_info=True)
+
+    async def release(self) -> None:
+        if self._renewing:
+            self._renewing.cancel()
+        if self.redis is None:
+            return
+        try:
+            await self.redis.eval(RELEASE, 1, self.key, self.token)
+        except Exception:
+            logger.warning("Failed to release pipeline lock", exc_info=True)
+
+
+async def acquire_pipeline_lock(user_id: str) -> PipelineLock | None:
     """Acquire per-user pipeline lock to prevent concurrent executions.
 
-    Prevents TOCTOU race between check_budget() and record_cost().
+    Prevents TOCTOU race between check_budget() and record_cost(). Returns None when another
+    execution holds it. The caller must release the returned lock.
     """
     redis = get_redis()
     if redis is None:
-        return True  # Allow if Redis unavailable
+        return PipelineLock(user_id, None)  # Allow if Redis unavailable
+    lock = PipelineLock(user_id, redis)
     try:
-        key = f"pipeline_lock:{user_id}"
-        result = await redis.set(key, "1", nx=True, ex=300)  # 5min TTL
-        return result is not None
+        if not await redis.set(lock.key, lock.token, nx=True, ex=LOCK_SECONDS):
+            return None
     except Exception:
         logger.warning("Failed to acquire pipeline lock", exc_info=True)
-        return True  # Allow on error (graceful degradation)
-
-
-async def release_pipeline_lock(user_id: str) -> None:
-    """Release per-user pipeline lock."""
-    redis = get_redis()
-    if redis is None:
-        return
-    try:
-        key = f"pipeline_lock:{user_id}"
-        await redis.delete(key)
-    except Exception:
-        logger.warning("Failed to release pipeline lock", exc_info=True)
+        # Allow on error (graceful degradation). Redis may have set it although the answer got lost,
+        # so the caller still releases it.
+        return lock
+    lock.keep()
+    return lock
 
 
 async def _persist_daily_cost(user_id: str, date: str, total: float) -> None:

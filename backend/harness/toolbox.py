@@ -108,6 +108,7 @@ class Toolbox:
     pending: Decision | None = None
     closed: bool = False
     _active: set[asyncio.Task] = field(default_factory=set)
+    _calls: int = 0
 
     def __post_init__(self) -> None:
         specs = {
@@ -161,7 +162,10 @@ class Toolbox:
             }
         if tool == "ask_user":
             self.policy.waiting, self.question = True, arguments["question"]
-        started = {"tool": tool, "arguments": shown}
+        # Calls may overlap, so every event says which one it is about.
+        self._calls += 1
+        this = {"tool": tool, "call": self._calls}
+        started = this | {"arguments": shown}
         if tool not in BASE_SPECS and tool not in CHAT_SPECS:
             started["inputs"] = self._input_names()
         await self.emit("tool_started", started)
@@ -170,13 +174,13 @@ class Toolbox:
         except sandbox.SandboxError as exc:
             # Tool errors often quote cell values, so real data gets the reduced message only.
             message = str(exc) if self.synthetic else exc.safe
-            await self.emit("tool_failed", {"tool": tool, "reason": message})
+            await self.emit("tool_failed", this | {"reason": message})
             return {"status": "error", "message": message}
         except (OSError, ValueError, OverflowError) as exc:
             message = f"도구 결과를 처리하지 못했습니다 ({type(exc).__name__})."
-            await self.emit("tool_failed", {"tool": tool, "reason": message})
+            await self.emit("tool_failed", this | {"reason": message})
             return {"status": "error", "message": message}
-        await self.emit("tool_finished", {"tool": tool} | _summary(answer))
+        await self.emit("tool_finished", this | _summary(answer))
         if answer.get("status") == "saved":
             path = str(self.workspace.output_dir / answer["filename"])
             saved = {"filename": answer["filename"], "result_id": answer["result_id"], "path": path}

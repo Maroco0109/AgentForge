@@ -166,7 +166,7 @@ async def test_a_draft_on_an_outdated_version_is_not_approved(world):  # noqa: F
     body = {"text": "보류도 뺀다.", "confirmed": True}
     await world.call("PUT", f"/chats/{second}/build/assumptions", 200, json=body)
     answer = await world.call("POST", f"/chats/{second}/build/approve", 409)
-    assert "새 버전(2)이 먼저 승인" in answer.json()["detail"]
+    assert "지금 쓰는 버전은 2입니다" in answer.json()["detail"]
     third, _ = await improve(world, version)
     assert (await build_view(world, third))["base_version"] == 2, "a new chat starts from the newest"
 

@@ -231,6 +231,10 @@ class Hooks:
 
     # --- runs --------------------------------------------------------------
 
+    def paused(self) -> asyncio.Lock:
+        """Hold this and no hook starts or changes."""
+        return self._lock
+
     async def _start_next(self) -> None:
         """Start one waiting run when nothing else is running."""
         if self.service.tasks:
@@ -460,31 +464,31 @@ class Hooks:
         self.wake.set()
 
     async def show(self, user_id: uuid.UUID, harness_id: uuid.UUID | None = None) -> list[dict]:
-        """Hooks of the newest versions, and those still running on an older one."""
+        """Hooks of the versions in use, and those still running on another one."""
         async with self.sessions() as db:
             query = (
                 select(Harness, HarnessVersion)
                 .join(HarnessVersion, HarnessVersion.harness_id == Harness.id)
-                .where(Harness.user_id == user_id)
-                .order_by(Harness.created_at.desc(), HarnessVersion.number)
+                .where(Harness.user_id == user_id, HarnessVersion.number == Harness.current_version)
+                .order_by(Harness.created_at.desc())
             )
             if harness_id:
                 query = query.where(Harness.id == harness_id)
-            newest = {h.id: (h, v) for h, v in (await db.execute(query)).all()}
+            current = {h.id: (h, v) for h, v in (await db.execute(query)).all()}
             on = (
                 await db.scalars(
                     select(HarnessHook)
-                    .where(HarnessHook.harness_id.in_(newest), HarnessHook.status != "released")
+                    .where(HarnessHook.harness_id.in_(current), HarnessHook.status != "released")
                     .order_by(HarnessHook.created_at)
                 )
             ).all()
         shown = []
-        for harness, version in newest.values():
-            latest = {h.id: h for h in (await self._hooks_of(version.id))}
+        for harness, version in current.values():
+            offered = {h.id: h for h in (await self._hooks_of(version.id))}
             mine = {h.key: h for h in on if h.harness_id == harness.id}
-            for key in [*latest, *(k for k in mine if k not in latest)]:
+            for key in [*offered, *(k for k in mine if k not in offered)]:
                 row = mine.get(key)
-                number, definition, problem = version.number, latest.get(key), None
+                number, definition, problem = version.number, offered.get(key), None
                 if row and (row.version_id != version.id or definition is None):
                     try:
                         number, definition = await self._definition(row)
@@ -503,13 +507,14 @@ class Hooks:
                         "timezone": _zone(definition),
                         "problem": problem,
                         "version": number,
+                        "current_version": version.number,
                         "version_id": row.version_id if row else version.id,
                         "state": row.status if row else "off",
                         "hook_id": row.id if row else None,
                         "input_dir": row.input_dir if row else None,
                         "next_run_at": _utc(row.next_run_at) if row else None,
-                        "newer": {"version": version.number, "version_id": version.id}
-                        if row and row.version_id != version.id and key in latest
+                        "move_to": {"version": version.number, "version_id": version.id}
+                        if row and row.version_id != version.id and key in offered
                         else None,
                         "runs": await self._runs(harness.id, key, bool(row)),
                     }

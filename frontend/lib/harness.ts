@@ -26,11 +26,19 @@ export interface HarnessChat {
   /** Title of the hook that started this chat, if any. */
   hook: string | null;
   updated_at: string;
+  /** Only in the list. A build chat has none until its harness is approved. */
+  harness_id?: string | null;
 }
 
+/** One approved version. Every version of a harness has the same `id`. */
 export interface HarnessItem {
   id: string;
   title: string;
+  /** The version for new work. Going back changes only this. */
+  current: boolean;
+  base_version: number | null;
+  /** Skills of the version in use; empty for the others. */
+  skills: { name: string; description: string }[];
   version_id: string;
   version: number;
   approved_at: string;
@@ -115,7 +123,9 @@ export interface HookItem {
   input_dir: string | null;
   next_run_at: string | null;
   timezone: string;
-  newer: { version: number; version_id: string } | null;
+  current_version: number;
+  /** The version in use, when the hook runs on another one and that version has it too. */
+  move_to: { version: number; version_id: string } | null;
   runs: HookRun[];
 }
 
@@ -151,6 +161,59 @@ export interface BuildView {
   } | null;
   tests: BuildTest[];
   blockers: string[];
+}
+
+export type BatchKind = "mock" | "live" | "compare";
+
+export interface BatchGroup {
+  version: number;
+  concurrency: number;
+  planned: number;
+  /** Always adds up to `planned`. */
+  counts: Record<TestStatus | "not_run", number>;
+  wall_seconds: number;
+  per_minute: number | null;
+  mean_seconds: number | null;
+  p95_seconds: number | null;
+  match_rate: number | null;
+  tokens: Record<string, number>;
+  problems: { n: number; name: string; status: TestStatus; reason: string }[];
+}
+
+interface BatchSide {
+  status: TestStatus;
+  reason: string;
+  actual: Tables | null;
+}
+
+export interface Batch {
+  id: string;
+  kind: BatchKind;
+  status: "running" | "done" | "limited" | "stopped" | "cancelled" | "interrupted" | "failed";
+  reason: string | null;
+  created_at: string;
+  groups: BatchGroup[];
+  /** Tests that could not be compared, or that have no recording to send again. */
+  skipped_tests: string[];
+  differences: { name: string; old: BatchSide; new: BatchSide }[];
+}
+
+interface Finding {
+  file: string;
+  kind: string;
+  text: string;
+}
+
+/** What was found in an export. `seen` names exactly this list. */
+export interface ExportCheck {
+  name: string;
+  left_out: number;
+  blocked: Finding[];
+  review: Finding[];
+  unchecked: string[];
+  /** Column names and two-letter words that are also in the input files. */
+  words: string[];
+  seen: string;
 }
 
 export interface WorkHarness {
@@ -218,14 +281,32 @@ export const harnessApi = {
   workHarness: (id: string) => apiFetch<WorkHarness>(`${BASE}/chats/${id}/harness`),
   result: (id: string, resultId: string) =>
     apiFetch<Tables>(`${BASE}/chats/${id}/results/${resultId}`),
+  useVersion: (versionId: string) => apiFetch(`${BASE}/versions/${versionId}/use`, send("POST")),
+  checkExport: (versionId: string) =>
+    apiFetch<ExportCheck>(`${BASE}/versions/${versionId}/export/check`),
+  batches: (harnessId: string) => apiFetch<Batch[]>(`${BASE}/harnesses/${harnessId}/batches`),
+  startBatch: (kind: BatchKind, versionId: string, otherVersionId?: string) =>
+    apiFetch<Batch>(
+      `${BASE}/batches`,
+      send("POST", { kind, version_id: versionId, other_version_id: otherVersionId ?? null })
+    ),
+  cancelBatch: (id: string) => apiFetch(`${BASE}/batches/${id}/cancel`, send("POST")),
 };
 
-export async function downloadResult(chatId: string, filename: string): Promise<void> {
-  const response = await fetch(
-    `${API_URL}${BASE}/chats/${chatId}/files/${encodeURIComponent(filename)}`,
-    { headers: { Authorization: `Bearer ${getAccessToken() ?? ""}` } }
-  );
-  if (!response.ok) throw new Error("파일을 내려받지 못했습니다.");
+export const downloadResult = (chatId: string, filename: string) =>
+  download(`/chats/${chatId}/files/${encodeURIComponent(filename)}`, filename);
+
+export const downloadExport = (versionId: string, check: ExportCheck) =>
+  download(`/versions/${versionId}/export?seen=${check.seen}`, `${check.name}.zip`);
+
+async function download(path: string, filename: string): Promise<void> {
+  const response = await fetch(`${API_URL}${BASE}${path}`, {
+    headers: { Authorization: `Bearer ${getAccessToken() ?? ""}` },
+  });
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => null))?.detail;
+    throw new Error(typeof detail === "string" ? detail : "파일을 내려받지 못했습니다.");
+  }
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement("a");
   link.href = url;

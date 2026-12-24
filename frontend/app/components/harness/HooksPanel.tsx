@@ -77,7 +77,7 @@ function HookCard({ hook, act }: { hook: HookItem; act: Act }) {
   const [open, setOpen] = useState(false);
   const [label, color] = STATE[hook.state];
   const scheduled = hook.kind === "schedule";
-  const target = hook.newer?.version_id ?? hook.version_id;
+  const target = hook.move_to?.version_id ?? hook.version_id;
 
   const turnOn = async () => {
     const path = folder.trim() || hook.input_dir || "";
@@ -105,9 +105,15 @@ function HookCard({ hook, act }: { hook: HookItem; act: Act }) {
         <p className="text-xs text-gray-300">다음 실행: {hookTime(hook.next_run_at, hook.timezone)}</p>
       )}
       {hook.input_dir && <p className="break-all text-xs text-gray-500">읽는 폴더: {hook.input_dir}</p>}
-      {hook.newer && (
+      {hook.move_to && (
         <p className="text-xs text-amber-300">
-          새 버전({hook.newer.version})이 있습니다. 옮기기 전까지는 지금 버전({hook.version})으로 실행합니다.
+          지금 쓰는 버전은 {hook.move_to.version}입니다. 옮기기 전까지는 버전 {hook.version}의 내용으로 실행합니다.
+        </p>
+      )}
+      {hook.hook_id && !hook.problem && !hook.move_to && hook.version !== hook.current_version && (
+        <p className="text-xs text-amber-300">
+          지금 쓰는 버전({hook.current_version})에는 없는 자동 실행입니다. 해제하기 전까지는 버전 {hook.version}의
+          내용으로 실행합니다.
         </p>
       )}
 
@@ -133,7 +139,7 @@ function HookCard({ hook, act }: { hook: HookItem; act: Act }) {
               onClick={turnOn}
               className="rounded bg-primary-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-700 disabled:bg-gray-700"
             >
-              {hook.newer ? `버전 ${hook.newer.version}에서 켜기` : "켜기"}
+              {hook.move_to ? `버전 ${hook.move_to.version}에서 켜기` : "켜기"}
             </button>
             <button onClick={() => setOpen(false)} className="px-2 text-xs text-gray-400">
               닫기
@@ -142,9 +148,9 @@ function HookCard({ hook, act }: { hook: HookItem; act: Act }) {
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          {(hook.state === "off" || hook.newer) && (
+          {(hook.state === "off" || hook.move_to) && (
             <button onClick={() => setOpen(true)} className={button}>
-              {hook.newer ? "새 버전으로 옮기기" : "자동 실행 켜기"}
+              {hook.move_to ? "쓰는 버전으로 옮기기" : "자동 실행 켜기"}
             </button>
           )}
           {hook.state === "active" && (
