@@ -205,7 +205,7 @@
 | **Monitoring** | ✅ 완료 | Prometheus + Grafana (9개 패널: HTTP, LLM, Pipeline, WebSocket 메트릭) |
 | **LLM 통합 테스트** | ✅ 완료 | OpenAI/Anthropic 실제 API 호출 검증 |
 | **E2E CI** | ✅ 완료 | Playwright 기반 E2E 테스트 자동화 |
-| **Phase 9 (1~5단계)** | ✅ 완료 | 개인용 에이전트 하네스 빌더: 채팅으로 생성, 격리 테스트, 승인, 업무 실행, 반복 업무를 스킬과 예약 실행으로 추가 ([문서](docs/phase-09-harness-builder.md)) |
+| **Phase 9** | ✅ 완료 | 개인용 에이전트 하네스 빌더: 채팅으로 생성, 격리 테스트, 승인, 업무 실행, 반복 업무를 스킬과 예약 실행으로 추가, 버전 되돌리기, 내보내기, 부하·회귀 테스트 ([문서](docs/phase-09-harness-builder.md)) |
 
 ## 시작하기
 
