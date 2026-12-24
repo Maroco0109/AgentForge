@@ -75,8 +75,8 @@ class HarnessService:
         self._state_lock = asyncio.Lock()
         self.hooks = Hooks(self)
         self.batches = Batches(self)
-        # Chats whose run the user is ending. Any other cancel means the app is closing.
-        self._asked: set[uuid.UUID] = set()
+        # Chats and batches the user is ending. Any other cancel means the app is closing.
+        self.asked: set[uuid.UUID] = set()
         self._home_lock: int | None = None
 
     def _claim_home(self) -> None:
@@ -258,12 +258,12 @@ class HarnessService:
         task = self.tasks.get(chat_id)
         if task is None:
             return False
-        self._asked.add(chat_id)
+        self.asked.add(chat_id)
         try:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         finally:
-            self._asked.discard(chat_id)
+            self.asked.discard(chat_id)
         return True
 
     async def _execute(
@@ -278,7 +278,7 @@ class HarnessService:
             await self.record(chat_id, "run_started", {"kind": kind}, run_id)
             result = await job(RunContext(self, chat_id, run_id))
         except asyncio.CancelledError:
-            if chat_id in self._asked:
+            if chat_id in self.asked:
                 result = RunResult("cancelled", "실행을 취소했습니다.")
             raise
         except claude_client.ClaudeError as exc:

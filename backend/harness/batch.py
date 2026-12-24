@@ -72,7 +72,6 @@ class Batches:
     def __init__(self, service):
         self.service = service
         self._live: dict[uuid.UUID, dict] = {}
-        self._asked: set[uuid.UUID] = set()
 
     async def recover(self) -> None:
         """After a restart, close what was running and remove the copies it left."""
@@ -154,11 +153,7 @@ class Batches:
 
     async def cancel(self, user_id: uuid.UUID, batch_id: uuid.UUID) -> bool:
         await self._owned(user_id, batch_id)
-        self._asked.add(batch_id)
-        try:
-            return await self.service.cancel(batch_id)
-        finally:
-            self._asked.discard(batch_id)
+        return await self.service.cancel(batch_id)
 
     # --- run ---------------------------------------------------------------
 
@@ -175,7 +170,7 @@ class Batches:
             else:
                 status, reason = "done", None
         except asyncio.CancelledError:
-            if batch_id in self._asked:
+            if batch_id in self.service.asked:
                 status, reason = "cancelled", "사용자가 중지했습니다."
             raise
         except Exception:

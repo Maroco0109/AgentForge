@@ -144,6 +144,7 @@ async def _docker(*args: str) -> tuple[int, str]:
     process = await asyncio.create_subprocess_exec(
         "docker",
         *args,
+        start_new_session=True,  # a second Ctrl+C must not end the cleanup half way
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
