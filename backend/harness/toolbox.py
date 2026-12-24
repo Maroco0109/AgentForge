@@ -13,12 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from . import sandbox
-from .bundle import BASE_TOOLS, Harness, TableSpec, check_tables
+from .bundle import BASE_TOOLS, CHAT_TOOLS, Harness, TableSpec, check_tables
 from .gate import Decision, Policy, Verdict, decide
 
 BUILTIN = Path(__file__).parent / "builtin"
 BUILTIN_TIMEOUT = 15
 Emit = Callable[[str, dict], Awaitable[None]]
+ChatTools = dict[str, Callable[[dict], Awaitable[dict]]]
 
 
 def _object(**props: dict) -> dict:
@@ -42,6 +43,20 @@ BASE_SPECS: dict[str, tuple[str, dict]] = {
         "계산 도구가 돌려준 result_id의 내용을 결과 폴더에 저장한다. "
         "파일 이름은 .csv 또는 .json으로 끝나야 한다. 표가 여러 개면 .json만 쓸 수 있다.",
         _object(result_id=TEXT, filename=TEXT),
+    ),
+}
+
+CHAT_SPECS: dict[str, tuple[str, dict]] = {
+    "add_repeated_work": (
+        "반복되는 업무를 스킬이나 자동 실행으로 추가하고 싶다는 사용자의 요청을 전달한다. "
+        "사용자의 말은 그대로 전달되고, 이력을 살펴 제안하는 새 대화가 열린다.",
+        _object(),
+    ),
+    "list_hooks": ("이 하네스의 자동 실행과 상태, 다음 실행 시각을 돌려준다.", _object()),
+    "stop_hook": (
+        "사용자가 요청한 자동 실행을 멈춘다. pause는 일시정지, release는 해제다. "
+        "hook에는 list_hooks가 돌려준 hook 값을 쓴다.",
+        _object(hook=TEXT, action=TEXT | {"enum": ["pause", "release"]}),
     ),
 }
 
@@ -86,6 +101,7 @@ class Toolbox:
     workspace: Workspace
     emit: Emit
     synthetic: bool = False
+    chat_tools: ChatTools = field(default_factory=dict)
     policy: Policy = field(init=False)
     saved: list[Saved] = field(default_factory=list)
     question: str | None = None
@@ -98,6 +114,7 @@ class Toolbox:
             n: s for n, (_, s) in BASE_SPECS.items() if n != "read_skill" or self.harness.skills
         }
         specs |= {t.name: t.parameters for t in self.harness.tools}
+        specs |= {n: CHAT_SPECS[n][1] for n in self.chat_tools}
         self.policy = Policy(tools=specs, output_dir=self.workspace.output_dir)
 
     @property
@@ -105,7 +122,7 @@ class Toolbox:
         return tuple(self.policy.tools)
 
     def describe(self) -> list[dict]:
-        text = {n: d for n, (d, _) in BASE_SPECS.items()} | {
+        text = {n: d for n, (d, _) in (BASE_SPECS | CHAT_SPECS).items()} | {
             t.name: t.description for t in self.harness.tools
         }
         return [
@@ -145,7 +162,7 @@ class Toolbox:
         if tool == "ask_user":
             self.policy.waiting, self.question = True, arguments["question"]
         started = {"tool": tool, "arguments": shown}
-        if tool not in BASE_SPECS:
+        if tool not in BASE_SPECS and tool not in CHAT_SPECS:
             started["inputs"] = self._input_names()
         await self.emit("tool_started", started)
         try:
@@ -200,6 +217,8 @@ class Toolbox:
             return {"status": "asked", "message": "사용자에게 물었습니다. 답을 기다리세요."}
         if tool == "save_result":
             return await self._save(arguments, decision)
+        if tool in self.chat_tools:
+            return await self.chat_tools[tool](arguments)
         return await self._compute(tool, arguments)
 
     def _input_names(self) -> list[str]:
@@ -301,4 +320,4 @@ def _summary(answer: dict) -> dict:
     return summary
 
 
-assert set(BASE_SPECS) == set(BASE_TOOLS)
+assert (*BASE_SPECS, *CHAT_SPECS) == BASE_TOOLS + CHAT_TOOLS

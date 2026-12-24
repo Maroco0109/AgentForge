@@ -2,6 +2,7 @@
 
 import time
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from backend.shared.config import settings
@@ -9,7 +10,8 @@ from backend.shared.config import settings
 from . import claude_client
 from .bundle import Harness, HarnessError
 from .gate import Decision, Grant
-from .toolbox import Emit, Saved, Toolbox, Workspace
+from .schedule import date_text
+from .toolbox import ChatTools, Emit, Saved, Toolbox, Workspace
 from .toolserver import ToolServer
 
 FRAME = """너는 사용자의 업무를 처리하는 에이전트다. 아래 지침과 규칙을 따른다.
@@ -38,13 +40,24 @@ class Outcome:
     pending: Decision | None = None
 
 
-def system_prompt(harness: Harness) -> str:
+CHAT_FRAME = """# 반복 업무와 자동 실행
+- 사용자가 반복되는 업무를 추가하거나 자동으로 돌리고 싶다고 하면 add_repeated_work를 부른다.
+  직접 스킬이나 예약을 만들었다고 말하지 않는다.
+- 자동 실행을 물으면 list_hooks로 확인해 답한다. 멈추거나 없애 달라고 하면 stop_hook을 쓴다.
+- 자동 실행을 켜거나 다시 시작하는 것은 사용자가 화면에서만 할 수 있다."""
+
+
+def system_prompt(harness: Harness, today: date | None = None, chat: bool = False) -> str:
     parts = [FRAME, f"# 업무\n{harness.title}: {harness.summary}", harness.instructions]
     if harness.rules:
         parts.append("# 업무 규칙\n" + "\n".join(f"- {r}" for r in harness.rules))
     if harness.skills:
         listed = "\n".join(f"- {s.name}: {s.description}" for s in harness.skills)
         parts.append(f"# 스킬\n요청에 맞는 스킬이 있으면 먼저 read_skill로 읽는다.\n{listed}")
+    if chat:
+        parts.append(CHAT_FRAME)
+    if today:
+        parts.append(f"# 오늘 날짜\n{date_text(today)}")
     return "\n\n".join(parts)
 
 
@@ -62,12 +75,14 @@ async def run_harness(
     resume: str | None = None,
     keep_session: bool = False,
     synthetic: bool = False,
+    today: date | None = None,
+    chat_tools: ChatTools | None = None,
 ) -> Outcome:
     """Run the harness on one request and report what actually happened."""
     if harness.model != settings.HARNESS_MODEL:
         raise HarnessError(f"이 하네스는 {harness.model}로 승인되었습니다. 모델 설정이 다릅니다.")
     workspace.prepare()
-    box = Toolbox(run_id, harness, root / "tools", workspace, emit, synthetic)
+    box = Toolbox(run_id, harness, root / "tools", workspace, emit, synthetic, chat_tools or {})
     box.policy.approved |= approved or set()
     started = time.monotonic()
 
@@ -78,7 +93,7 @@ async def run_harness(
         async with server.serve(box) as access:
             reply = await claude_client.ask(
                 prompt,
-                system_prompt(harness),
+                system_prompt(harness, today, bool(chat_tools)),
                 cwd=cwd,
                 timeout=harness.limits.timeout_seconds,
                 max_turns=harness.limits.max_turns,

@@ -9,15 +9,19 @@ import shutil
 import sys
 import unicodedata
 import uuid
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .schedule import Schedule
 from .schema_check import check_schema
 
 BASE_TOOLS = ("list_files", "preview_file", "read_skill", "ask_user", "save_result")
+# Only in a conversation with the user, never in tests or in runs that a hook started.
+CHAT_TOOLS = ("add_repeated_work", "list_hooks", "stop_hook")
 NAME = r"^[a-z][a-z0-9_]{1,40}$"
 SLUG = r"^[a-z0-9][a-z0-9-]{1,60}$"
 
@@ -62,7 +66,7 @@ class ToolSpec(Strict):
             raise ValueError("parameters must be an object schema")
         if errors := check_schema(self.parameters):
             raise ValueError("; ".join(errors))
-        if self.name in BASE_TOOLS:
+        if self.name in BASE_TOOLS + CHAT_TOOLS:
             raise ValueError(f"'{self.name}' is a reserved tool name")
         return self
 
@@ -71,6 +75,25 @@ class Skill(Strict):
     name: str = Field(pattern=NAME)
     description: str = Field(min_length=1, max_length=400)
     body: str = Field(min_length=1, max_length=20_000)
+
+
+class Hook(Strict):
+    """A request that AgentForge sends by itself. The owner turns it on separately."""
+
+    id: str = Field(pattern=NAME)
+    kind: Literal["schedule", "after_run"]
+    title: str = Field(min_length=1, max_length=80)
+    request: str = Field(min_length=1, max_length=2000)
+    schedule: Schedule | None = None
+
+    @model_validator(mode="after")
+    def schedule_only_when_scheduled(self):
+        if (self.kind == "schedule") != (self.schedule is not None):
+            raise ValueError("a schedule hook needs a schedule, and only that kind has one")
+        return self
+
+    def when(self) -> str:
+        return self.schedule.text() if self.schedule else "업무 결과를 저장하고 끝난 뒤"
 
 
 class TestFile(Strict):
@@ -109,6 +132,10 @@ class HarnessTest(Strict):
     expected: dict[str, list[list[Any]]] = Field(default_factory=dict)
     # True only after the owner wrote or corrected the expected answer.
     confirmed_by_user: bool = False
+    # The added part this test is about: "skill:<name>" or "hook:<id>".
+    covers: str | None = None
+    # The date the agent is told, so that "last week" keeps its meaning when a test runs again.
+    today: date | None = None
 
     @model_validator(mode="after")
     def distinct_files(self):
@@ -136,8 +163,8 @@ class Harness(Strict):
     inputs: str = ""
     outputs: list[TableSpec] = Field(min_length=1, max_length=5)
     tools: list[ToolSpec] = Field(min_length=1, max_length=8)
-    skills: list[Skill] = Field(default_factory=list)
-    hooks: list[dict[str, Any]] = Field(default_factory=list)
+    skills: list[Skill] = Field(default_factory=list, max_length=20)
+    hooks: list[Hook] = Field(default_factory=list, max_length=10)
     tests: list[HarnessTest] = Field(default_factory=list)
     limits: Limits = Field(default_factory=Limits)
 
@@ -147,6 +174,7 @@ class Harness(Strict):
             ("tool", [t.name for t in self.tools]),
             ("table", [t.name for t in self.outputs]),
             ("skill", [s.name for s in self.skills]),
+            ("hook", [h.id for h in self.hooks]),
             ("test", [t.id for t in self.tests]),
         ):
             if len(set(names)) != len(names):
@@ -290,6 +318,13 @@ def content_hash(root: Path) -> str:
     """Hash every path and byte. Links and special files are refused, not followed."""
     if root.is_symlink() or not root.is_dir():
         raise HarnessError(f"harness folder is missing: {root.name}")
+    try:
+        return _digest(root)
+    except OSError as exc:
+        raise HarnessError(f"harness folder cannot be read: {root.name}") from exc
+
+
+def _digest(root: Path) -> str:
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix()):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
@@ -346,6 +381,14 @@ def version_dir(slug: str, version: int) -> Path:
     if not re.match(SLUG, slug) or version < 1:
         raise HarnessError("invalid harness name or version")
     return home() / "harnesses" / slug / f"v{version}"
+
+
+def discard_unrecorded(slug: str, version: int) -> None:
+    """Remove a version folder that an interrupted approval left behind.
+
+    Only for a number that the database does not know. A recorded version is never removed.
+    """
+    shutil.rmtree(version_dir(slug, version), ignore_errors=True)
 
 
 def publish(draft: Path, tested_hash: str, slug: str, version: int, report: dict) -> Path:

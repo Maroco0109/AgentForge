@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import HooksPanel from "@/app/components/harness/HooksPanel";
 import {
   harnessApi,
   type HarnessChat,
@@ -38,11 +39,11 @@ export default function HarnessHomePage() {
     };
   }, []);
 
-  const open = async (mode: "build" | "work", versionId?: string) => {
+  const open = async (create: () => Promise<HarnessChat>) => {
     setBusy(true);
     setError("");
     try {
-      const chat = await harnessApi.createChat(mode, versionId);
+      const chat = await create();
       router.push(`/harness/${chat.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "대화를 만들지 못했습니다.");
@@ -62,7 +63,7 @@ export default function HarnessHomePage() {
           </div>
           <button
             disabled={busy || !status?.ready}
-            onClick={() => open("build")}
+            onClick={() => open(() => harnessApi.createChat("build"))}
             className="rounded-md bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-700"
           >
             새 하네스 만들기
@@ -100,17 +101,35 @@ export default function HarnessHomePage() {
                     버전 {item.version} · 테스트 {item.tests}건 통과
                   </p>
                 </div>
-                <button
-                  disabled={busy || !status?.ready}
-                  onClick={() => open("work", item.version_id)}
-                  className="flex-shrink-0 rounded border border-gray-600 px-3 py-1.5 text-xs text-gray-200 hover:bg-gray-800 disabled:text-gray-600"
-                >
-                  업무 시작
-                </button>
+                <div className="flex flex-shrink-0 gap-2">
+                  {harnesses.find((other) => other.id === item.id) === item && (
+                    <button
+                      disabled={busy || !status?.ready}
+                      onClick={() => open(() => harnessApi.improve(item.id))}
+                      className="rounded border border-gray-600 px-3 py-1.5 text-xs text-gray-200 hover:bg-gray-800 disabled:text-gray-600"
+                    >
+                      반복 업무 추가
+                    </button>
+                  )}
+                  <button
+                    disabled={busy || !status?.ready}
+                    onClick={() => open(() => harnessApi.createChat("work", item.version_id))}
+                    className="rounded border border-gray-600 px-3 py-1.5 text-xs text-gray-200 hover:bg-gray-800 disabled:text-gray-600"
+                  >
+                    업무 시작
+                  </button>
+                </div>
               </div>
             ))}
           </div>
         </section>
+
+        {status?.enabled && harnesses.length > 0 && (
+          <section>
+            <h2 className="mb-3 text-sm font-semibold text-gray-400">자동 실행</h2>
+            <HooksPanel />
+          </section>
+        )}
 
         <section>
           <h2 className="mb-3 text-sm font-semibold text-gray-400">대화</h2>
@@ -124,7 +143,7 @@ export default function HarnessHomePage() {
               >
                 <span className="truncate text-sm text-gray-200">{chat.title}</span>
                 <span className="ml-4 flex-shrink-0 text-xs text-gray-500">
-                  {chat.running ? "진행 중" : chat.mode === "build" ? "만들기" : "업무"}
+                  {chat.running ? "진행 중" : chat.hook ? "자동 실행" : chat.mode === "build" ? "만들기" : "업무"}
                 </span>
               </button>
             ))}

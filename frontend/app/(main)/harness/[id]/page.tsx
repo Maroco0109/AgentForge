@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import BuildPanel from "@/app/components/harness/BuildPanel";
 import ChatLog from "@/app/components/harness/ChatLog";
 import WorkPanel from "@/app/components/harness/WorkPanel";
@@ -9,6 +10,7 @@ import { useHarnessChat } from "@/app/components/harness/useHarnessChat";
 import { harnessApi, type BuildView, type WorkHarness } from "@/lib/harness";
 
 export default function HarnessChatPage({ params }: { params: { id: string } }) {
+  const router = useRouter();
   const { chat, setChat, events, running, error, setError, act } = useHarnessChat(params.id);
   const [view, setView] = useState<BuildView | null>(null);
   const [harness, setHarness] = useState<WorkHarness | null>(null);
@@ -57,7 +59,7 @@ export default function HarnessChatPage({ params }: { params: { id: string } }) 
           </Link>
           <h1 className="truncate text-sm font-semibold text-gray-100">{chat.title}</h1>
           <span className="rounded bg-gray-800 px-2 py-0.5 text-xs text-gray-400">
-            {mode === "build" ? "만들기" : "업무"}
+            {chat.hook ? "자동 실행" : mode === "build" ? "만들기" : "업무"}
           </span>
         </header>
 
@@ -160,7 +162,19 @@ export default function HarnessChatPage({ params }: { params: { id: string } }) 
             }}
           />
         ) : (
-          <WorkPanel harness={harness} events={events} />
+          <WorkPanel
+            harness={harness}
+            events={events}
+            onImprove={
+              chat.hook || !harness
+                ? undefined
+                : () =>
+                    act(async () => {
+                      const made = await harnessApi.improve(harness.harness_id);
+                      router.push(`/harness/${made.id}`);
+                    })
+            }
+          />
         )}
       </aside>
     </div>

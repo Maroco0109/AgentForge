@@ -6,6 +6,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from sqlalchemy import select, update
@@ -21,22 +22,18 @@ from backend.shared.models import (
     HarnessVersion,
 )
 
-from . import agent, bundle, claude_client, sandbox
-from .builder import Builder, blockers, rollback
+from . import agent, bundle, claude_client, history, sandbox
+from .builder import Builder, blockers, has_before, rollback
+from .errors import ServiceError
 from .folders import FolderError, chat_dir, check_input_dir
 from .gate import Grant
-from .toolbox import Workspace
+from .hooks import Hooks
+from .improver import Improver
+from .schedule import local, today
+from .toolbox import ChatTools, Workspace
 from .toolserver import ToolServer
 
 log = logging.getLogger(__name__)
-
-
-class ServiceError(Exception):
-    """A request that cannot be done now. `status` is the HTTP status to answer with."""
-
-    def __init__(self, message: str, status: int = 409):
-        super().__init__(message)
-        self.status = status
 
 
 @dataclass
@@ -74,6 +71,7 @@ class HarnessService:
         self._record_lock = asyncio.Lock()
         # Requests load a chat before they change it, so changes to its state take turns.
         self._state_lock = asyncio.Lock()
+        self.hooks = Hooks(self)
 
     async def start(self) -> None:
         await self.server.start()
@@ -93,9 +91,14 @@ class HarnessService:
                     chat.state = rollback(chat.id, chat.state)
             await db.commit()
         if await sandbox.problem() is None:
-            await sandbox.remove_leftovers()
+            try:
+                await sandbox.remove_leftovers()
+            except sandbox.SandboxError as exc:
+                log.warning("containers of an earlier run may be left: %s", exc)
+        await self.hooks.start()
 
     async def stop(self) -> None:
+        await self.hooks.stop()
         tasks = list(self.tasks.values())
         for task in tasks:
             task.cancel()
@@ -149,6 +152,9 @@ class HarnessService:
         self, user_id: uuid.UUID, mode: str, version_id: uuid.UUID | None = None
     ) -> HarnessChat:
         title = "새 하네스 만들기"
+        if mode == "build" and version_id:
+            # A new version starts from improve(), which picks the base itself.
+            raise ServiceError("새 버전은 승인한 하네스의 개선 대화에서 만들어 주세요.", 422)
         async with self.sessions() as db:
             if mode == "work":
                 row = version_id and await db.get(HarnessVersion, version_id)
@@ -197,6 +203,7 @@ class HarnessService:
 
         def done(finished: asyncio.Task) -> None:
             self.tasks.pop(chat_id, None)
+            self.hooks.wake.set()
             if not finished.cancelled() and finished.exception():
                 log.error("harness run could not be recorded", exc_info=finished.exception())
 
@@ -258,6 +265,7 @@ class HarnessService:
             data | {"model": result.model, "usage": result.usage},
             run_id,
         )
+        await self.hooks.finished(chat_id, result.status, result.reason)
 
     # --- build -------------------------------------------------------------
 
@@ -265,15 +273,15 @@ class HarnessService:
         async with self.sessions() as db:
             query = select(HarnessEvent).where(
                 HarnessEvent.chat_id == chat_id,
-                HarnessEvent.kind.in_(("user_message", "build_questions")),
+                HarnessEvent.kind.in_(("user_message", "build_questions", "proposals_ready")),
             )
             events = (await db.scalars(query.order_by(HarnessEvent.id))).all()
-        return "\n".join(
-            f"사용자: {e.data['text']}"
-            if e.kind == "user_message"
-            else "빌더 질문: " + " / ".join(e.data["questions"])
-            for e in events
-        )
+        show = {
+            "user_message": lambda data: f"사용자: {data['text']}",
+            "build_questions": lambda data: "빌더 질문: " + " / ".join(data["questions"]),
+            "proposals_ready": lambda data: "빌더 제안: " + " / ".join(data["titles"] or ["없음"]),
+        }
+        return "\n".join(show[e.kind](e.data) for e in events)
 
     def build(self, chat: HarnessChat, work: Callable[[Builder], Awaitable[None]]) -> None:
         """Run one build step in the background and leave a usable phase if it fails."""
@@ -281,7 +289,11 @@ class HarnessService:
         async def job(run: RunContext) -> RunResult:
             async with self._state_lock:
                 fresh = await self.chat(chat.id, chat.user_id)
-            builder = Builder(self, fresh, run)
+            if fresh.version_id:
+                base = (await self.load_version(fresh.version_id))[0]
+                builder = Improver(self, fresh, run, base)
+            else:
+                builder = Builder(self, fresh, run)
             before = fresh.state.get("phase", "idle")
             if before == "approved":
                 raise bundle.HarnessError("이미 승인한 하네스입니다.")
@@ -294,7 +306,7 @@ class HarnessService:
                 if phase == "building" or (phase == before == "questions" and builder.before):
                     state = rollback(chat.id, builder.state)
                     await asyncio.shield(self.update_chat(chat.id, state=state))
-                    if state["phase"] != "stopped":
+                    if state["phase"] in ("review", "attention"):
                         text = "끝내지 못해 이전에 테스트한 하네스로 되돌렸습니다."
                         await asyncio.shield(run.emit("build_step", {"text": text}))
                 elif phase != before:
@@ -325,7 +337,7 @@ class HarnessService:
             await self.update_chat(chat.id, state={**chat.state, "assumptions": items})
 
     async def approve(self, chat_id: uuid.UUID, user_id: uuid.UUID) -> dict:
-        """Publish the tested draft as version 1, if nothing blocks it."""
+        """Publish the tested draft as a new version, if nothing blocks it."""
         async with self._state_lock:
             self._require_idle(chat_id)
             chat = await self.chat(chat_id, user_id)
@@ -350,14 +362,29 @@ class HarnessService:
                 ],
             }
             async with self.sessions() as db:
-                slug = await self._free_slug(db, harness.name)
+                if chat.version_id:
+                    base = await db.get(HarnessVersion, chat.version_id)
+                    row = await db.get(Harness, base.harness_id)
+                    newest = await self._newest(db, row.id)
+                    if newest.id != base.id:
+                        raise ServiceError(
+                            f"이 초안은 버전 {base.number}에서 시작했는데 "
+                            f"새 버전({newest.number})이 먼저 승인되었습니다. "
+                            "최신 버전에서 다시 추가해 주세요."
+                        )
+                    number, slug = base.number + 1, row.slug
+                    report["base_version"] = base.number
+                else:
+                    number, slug = 1, await self._free_slug(db, harness.name)
+                    row = Harness(user_id=user_id, slug=slug, title=harness.title)
+                    db.add(row)
+                    await db.flush()
                 draft = bundle.home() / "drafts" / str(chat.id)
-                await asyncio.to_thread(bundle.publish, draft, digest, slug, 1, report)
-                row = Harness(user_id=user_id, slug=slug, title=harness.title)
-                db.add(row)
-                await db.flush()
+                if chat.version_id:
+                    bundle.discard_unrecorded(slug, number)
+                await asyncio.to_thread(bundle.publish, draft, digest, slug, number, report)
                 version = HarnessVersion(
-                    harness_id=row.id, number=1, content_hash=digest, report=report
+                    harness_id=row.id, number=number, content_hash=digest, report=report
                 )
                 db.add(version)
                 await db.flush()
@@ -365,12 +392,16 @@ class HarnessService:
                 await db.execute(
                     update(HarnessChat)
                     .where(HarnessChat.id == chat.id)
-                    .values(state=state, title=harness.title)
+                    .values(state=state, title=chat.title if chat.version_id else harness.title)
                 )
                 await db.commit()
-            data = {"title": harness.title, "version": 1, "version_id": str(version.id)}
+            data = {"title": harness.title, "version": number, "version_id": str(version.id)}
             await self.record(chat.id, "harness_approved", data)
             return data
+
+    async def _newest(self, db, harness_id: uuid.UUID) -> HarnessVersion:
+        query = select(HarnessVersion).where(HarnessVersion.harness_id == harness_id)
+        return await db.scalar(query.order_by(HarnessVersion.number.desc()).limit(1))
 
     async def _free_slug(self, db, name: str) -> str:
         for number in range(1, 1000):
@@ -401,17 +432,153 @@ class HarnessService:
             for h, v in rows
         ]
 
-    # --- work --------------------------------------------------------------
-
-    async def approved(self, chat: HarnessChat) -> tuple[bundle.Harness, Path, str]:
-        """Load the chat's harness version, refusing content that was not approved."""
+    async def load_version(self, version_id: uuid.UUID) -> tuple[bundle.Harness, Path, str, int]:
+        """Load an approved version, refusing content that changed since."""
         async with self.sessions() as db:
-            version = await db.get(HarnessVersion, chat.version_id)
+            version = await db.get(HarnessVersion, version_id)
             harness = version and await db.get(Harness, version.harness_id)
         if not harness:
             raise ServiceError("승인된 하네스를 찾을 수 없습니다. 다시 골라 주세요.", 404)
         root = bundle.version_dir(harness.slug, version.number)
-        return bundle.load(root, version.content_hash), root, version.content_hash
+        content = bundle.load(root, version.content_hash)
+        return content, root, version.content_hash, version.number
+
+    # --- a new version -----------------------------------------------------
+
+    async def base(self, chat: HarnessChat) -> tuple[bundle.Harness, int] | None:
+        """The approved version that a build chat adds to, or None for a new harness."""
+        if chat.mode != "build" or not chat.version_id:
+            return None
+        harness, _, _, number = await self.load_version(chat.version_id)
+        return harness, number
+
+    async def improve(
+        self, user_id: uuid.UUID, harness_id: uuid.UUID, text: str, earlier: str = ""
+    ) -> HarnessChat:
+        """Open a build chat on the newest version and look for repeated work in its history.
+
+        `earlier` is the work chat it was asked in. It explains the request but asks for nothing.
+        """
+        async with self.sessions() as db:
+            harness = await db.get(Harness, harness_id)
+            if harness is None or harness.user_id != user_id:
+                raise ServiceError("하네스를 찾을 수 없습니다.", 404)
+            base = await self._newest(db, harness_id)
+            chat = HarnessChat(
+                user_id=user_id,
+                mode="build",
+                title=f"{harness.title} v{base.number}에 추가"[:80],
+                version_id=base.id,
+                state={"earlier": earlier} if earlier else {},
+            )
+            db.add(chat)
+            await db.commit()
+        await self._propose(chat, text.strip())
+        return chat
+
+    async def harness_id(self, chat: HarnessChat) -> uuid.UUID:
+        async with self.sessions() as db:
+            return (await db.get(HarnessVersion, chat.version_id)).harness_id
+
+    async def _propose(self, chat: HarnessChat, text: str) -> None:
+        dialogue = await self._dialogue(chat.id)
+        async with self.sessions() as db:
+            query = select(HarnessEvent).where(
+                HarnessEvent.chat_id == chat.id, HarnessEvent.kind == "user_message"
+            )
+            said = [e.data["text"] for e in await db.scalars(query)]
+        if text:
+            dialogue = f"{dialogue}\n사용자: {text}".strip()
+            said.append(text)
+        if earlier := chat.state.get("earlier"):
+            dialogue = f"{dialogue}\n\n# 앞선 업무 대화 (참고)\n{earlier}"
+
+        async def work(builder: Builder) -> None:
+            async with self.sessions() as db:
+                found = await history.requests(db, await self.harness_id(chat))
+            await builder.propose(dialogue, said, found)
+
+        self.build(chat, work)
+        if text:
+            await self.record(chat.id, "user_message", {"text": text})
+
+    async def _earlier(self, chat_id: uuid.UUID, said: str) -> str:
+        """The last turns before this message, for a request that only makes sense with them."""
+        async with self.sessions() as db:
+            query = select(HarnessEvent).where(
+                HarnessEvent.chat_id == chat_id,
+                HarnessEvent.kind.in_(("user_message", "question")),
+            )
+            events = (await db.scalars(query.order_by(HarnessEvent.id.desc()).limit(7))).all()
+        if events and events[0].kind == "user_message" and events[0].data["text"] == said:
+            events = events[1:]
+        who = {"user_message": "사용자", "question": "에이전트"}
+        return "\n".join(f"{who[e.kind]}: {e.data['text'][:500]}" for e in reversed(events))
+
+    async def restore(self, chat: HarnessChat) -> None:
+        """Leave the list of proposals and go back to the draft that was tested before."""
+        async with self._state_lock:
+            self._require_idle(chat.id)
+            chat = await self.chat(chat.id, chat.user_id)
+            if chat.state.get("phase") != "proposals" or not has_before(chat.id):
+                raise ServiceError("돌아갈 초안이 없습니다.")
+            await self.update_chat(chat.id, state=rollback(chat.id, chat.state))
+
+    def _chat_tools(self, chat: HarnessChat, run: RunContext, said: str) -> ChatTools:
+        """What the agent may do about hooks when the user asks: look, propose and stop.
+
+        Turning a hook on or resuming it is not here, because only the user may do that.
+        """
+
+        async def listed() -> list[dict]:
+            return await self.hooks.show(chat.user_id, await self.harness_id(chat))
+
+        async def add(arguments: dict) -> dict:
+            # The user's own message goes along, not the agent's version of it.
+            earlier = await self._earlier(chat.id, said)
+            harness = await self.harness_id(chat)
+            made = await self.improve(chat.user_id, harness, said[:2000], earlier)
+            await run.emit("improve_opened", {"chat_id": str(made.id), "title": made.title})
+            return {
+                "status": "opened",
+                "message": "이력을 살펴 제안하는 대화를 열었다. 화면의 링크에서 고르라고 알린다.",
+            }
+
+        async def show(arguments: dict) -> dict:
+            states = {"off": "꺼짐", "active": "켜짐", "paused": "일시정지"}
+            return {
+                "hooks": [
+                    {
+                        "hook": h["key"],
+                        "title": h["title"],
+                        "when": h["when"],
+                        "state": states[h["state"]],
+                        "next_run": h["next_run_at"]
+                        and f"{local(h['next_run_at']):%Y-%m-%d %H:%M} (Asia/Seoul)",
+                    }
+                    for h in await listed()
+                ]
+            }
+
+        async def stop(arguments: dict) -> dict:
+            found = [h for h in await listed() if h["key"] == arguments["hook"] and h["hook_id"]]
+            if not found:
+                return {"status": "error", "message": "켜져 있는 자동 실행 중에 없습니다."}
+            try:
+                await self.hooks.change(chat.user_id, found[0]["hook_id"], arguments["action"])
+            except ServiceError as exc:
+                return {"status": "error", "message": str(exc)}
+            data = {"title": found[0]["title"], "action": arguments["action"]}
+            await run.emit("hook_changed", data)
+            return {"status": "done"} | data
+
+        return {"add_repeated_work": add, "list_hooks": show, "stop_hook": stop}
+
+    # --- work --------------------------------------------------------------
+
+    async def approved(self, chat: HarnessChat) -> tuple[bundle.Harness, Path, str]:
+        """Load the harness version that a work chat uses."""
+        return (await self.load_version(chat.version_id))[:3]
 
     async def send(self, chat: HarnessChat, text: str) -> None:
         """Take a message: build a harness in a build chat, run one in a work chat."""
@@ -419,17 +586,24 @@ class HarnessService:
         if chat.mode == "build":
             if chat.state.get("phase") == "approved":
                 raise ServiceError("이미 승인한 하네스입니다. 새 빌드 대화에서 만들어 주세요.")
+            if chat.version_id:
+                await self._propose(chat, text)
+                return
             dialogue = f"{await self._dialogue(chat.id)}\n사용자: {text}".strip()
             self.build(chat, lambda builder: builder.from_message(dialogue))
             await self.record(chat.id, "user_message", {"text": text})
             return
         note = chat.state.get("note")
-        self._start_work(chat, f"{note}\n\n{text}" if note else text, None)
+        self.start_work(chat, f"{note}\n\n{text}" if note else text, None, text)
         await self.record(chat.id, "user_message", {"text": text})
 
-    def _start_work(self, chat: HarnessChat, prompt: str, grant: Grant | None) -> None:
+    def start_work(
+        self, chat: HarnessChat, prompt: str, grant: Grant | None, said: str = ""
+    ) -> None:
         if not chat.input_dir:
             raise ServiceError("먼저 입력 폴더를 연결해 주세요.", 422)
+
+        hook = chat.state.get("hook")
 
         async def job(run: RunContext) -> RunResult:
             harness, root, digest = await self.approved(chat)
@@ -446,6 +620,8 @@ class HarnessService:
                     .values(content_hash=digest)
                 )
                 await db.commit()
+            # True until the run that the hook started has ended, also after an answer.
+            planned = bool(hook) and await self.hooks.resumed(chat.id)
             base = chat_dir(chat.id)
             input_dir = check_input_dir(chat.input_dir)
             if str(input_dir) != chat.input_dir:
@@ -463,6 +639,10 @@ class HarnessService:
                     approved={grant} if grant else None,
                     resume=chat.session_id,
                     keep_session=True,
+                    # A run that starts late still means the day it was planned for.
+                    today=date.fromisoformat(hook["day"]) if planned else today(),
+                    # Nobody is there to ask for this in a run that a hook started.
+                    chat_tools=None if planned else self._chat_tools(chat, run, said),
                 )
             except claude_client.ClaudeError as exc:
                 if exc.code == "session_gone":
@@ -473,6 +653,8 @@ class HarnessService:
             )
             if outcome.question:
                 await run.emit("question", {"text": outcome.question})
+            if outcome.status == "completed" and outcome.saved:
+                await self.hooks.after_run(chat, run.run_id)
             return RunResult(outcome.status, None, outcome.model, outcome.usage)
 
         self.spawn(chat.id, "work", job)
@@ -517,9 +699,10 @@ class HarnessService:
                 f"사용자가 '{row.target}' 덮어쓰기를 승인했습니다. "
                 f"result_id '{row.arguments['result_id']}'로 같은 파일 이름에 다시 저장하세요."
             )
-            self._start_work(chat, prompt, Grant(row.tool, row.target, row.content_hash))
+            self.start_work(chat, prompt, Grant(row.tool, row.target, row.content_hash))
         else:
             note = (
                 f"[알림] 사용자가 '{row.target}' 덮어쓰기를 거부했습니다. 기존 파일은 그대로입니다."
             )
             await self.update_chat(chat.id, state={**chat.state, "note": note})
+            await self.hooks.finished(chat.id, "cancelled", "덮어쓰기를 거부했습니다.")

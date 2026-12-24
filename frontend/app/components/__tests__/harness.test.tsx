@@ -4,12 +4,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import AnswerEditor from "@/app/components/harness/AnswerEditor";
 import BuildPanel from "@/app/components/harness/BuildPanel";
 import ChatLog from "@/app/components/harness/ChatLog";
+import HooksPanel, { hookTime } from "@/app/components/harness/HooksPanel";
 import {
   harnessApi,
   parseCell,
   pendingApproval,
   type BuildView,
   type HarnessEvent,
+  type HookItem,
   type OutputTable,
 } from "@/lib/harness";
 
@@ -39,6 +41,11 @@ const view = (changes: Partial<BuildView> = {}): BuildView => ({
   approved_version: null,
   changes: "+[규칙] 새 규칙",
   assumptions: [{ text: "금액은 원 단위다.", confirmed: false }],
+  version: 1,
+  base_version: null,
+  proposals: [],
+  can_restore: false,
+  added: null,
   harness: {
     title: "집계",
     summary: "합산",
@@ -48,6 +55,8 @@ const view = (changes: Partial<BuildView> = {}): BuildView => ({
     rules: ["취소 제외"],
     outputs,
     tools: [{ name: "sum", description: "d", code: "print(1)" }],
+    skills: [],
+    hooks: [],
     permissions: { allow: [], ask: [], deny: [] },
   },
   tests: [
@@ -65,6 +74,7 @@ const view = (changes: Partial<BuildView> = {}): BuildView => ({
       seconds: 1,
       confirmed_by_user: false,
       doubt: "수정 모델은 현재 결과가 맞다고 봅니다.",
+      from_base: false,
     },
   ],
   blockers: ["확인하지 않은 가정이 1건 있습니다."],
@@ -94,6 +104,8 @@ describe("pendingApproval", () => {
     expect(pendingApproval([asked])).toBe("a");
     expect(pendingApproval([asked, event(2, "approval_decided")])).toBeNull();
     expect(pendingApproval([asked, event(2, "user_message")])).toBeNull();
+    expect(pendingApproval([asked, event(2, "run_failed", { status: "expired" })])).toBeNull();
+    expect(pendingApproval([asked, event(2, "run_failed", { status: "failed" })])).toBe("a");
   });
 });
 
@@ -117,7 +129,7 @@ describe("AnswerEditor", () => {
 describe("BuildPanel", () => {
   it("blocks approval while something is open and shows both results", () => {
     render(<BuildPanel chatId="c" view={view()} inputDir={null} busy={false} act={run} />);
-    expect((screen.getByText("버전 1로 승인") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByText("버전 1 승인") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("1,500")).toBeTruthy();
     expect(screen.getByText("1,700")).toBeTruthy();
     expect(screen.getByText(/확인하지 않은 가정이 1건/)).toBeTruthy();
@@ -133,7 +145,7 @@ describe("BuildPanel", () => {
     );
     await userEvent.click(screen.getByLabelText("금액은 원 단위다."));
     expect(confirm).toHaveBeenCalledWith("c", "금액은 원 단위다.", true);
-    await userEvent.click(screen.getByText("버전 1로 승인"));
+    await userEvent.click(screen.getByText("버전 1 승인"));
     expect(approve).toHaveBeenCalledWith("c");
   });
 });
@@ -198,5 +210,131 @@ describe("ChatLog", () => {
       />
     );
     await waitFor(() => expect(screen.getByText("1,500")).toBeTruthy());
+  });
+});
+
+describe("new versions", () => {
+  it("adds only the proposals that are checked", async () => {
+    const choose = vi.spyOn(harnessApi, "chooseProposals").mockResolvedValue({});
+    const item = (id: string, title: string) => ({
+      id,
+      kind: "skill" as const,
+      title,
+      description: "",
+      rules: [],
+      request: "집계",
+      asked: "",
+      in_draft: id === "p1",
+      changed: id === "p1",
+      evidence: [
+        { date: "2026-12-07 (월)", request: "집계" },
+        { date: "2026-12-14 (월)", request: "집계" },
+      ],
+    });
+    const proposals = [item("p1", "주간 집계"), item("p2", "월간 집계")];
+    render(
+      <BuildPanel
+        chatId="c"
+        view={view({ phase: "proposals", harness: null, base_version: 1, version: 2, proposals })}
+        inputDir={null}
+        busy={false}
+        act={run}
+      />
+    );
+    const button = screen.getByText("고른 업무로 버전 2 만들기") as HTMLButtonElement;
+    expect(button.disabled).toBe(false); // what the draft already has is checked
+    await userEvent.click(screen.getByLabelText(/주간 집계/));
+    expect(button.disabled).toBe(true);
+    expect(screen.getAllByText("2026-12-07 (월) · 집계")).toHaveLength(2);
+    await userEvent.click(screen.getByLabelText(/월간 집계/));
+    await userEvent.click(button);
+    expect(choose).toHaveBeenCalledWith("c", ["p2"]);
+  });
+
+  it("names new tools and removes an old test only after a confirmation", async () => {
+    const remove = vi.spyOn(harnessApi, "removeExample").mockResolvedValue({});
+    const added = { skills: [], tools: ["sum"], hooks: [], changed: [], tests_removed: ["옛 예시"], tests_changed: [] };
+    const tests = [{ ...view().tests[0], from_base: true }];
+    render(
+      <BuildPanel
+        chatId="c"
+        view={view({ base_version: 1, version: 2, added, tests })}
+        inputDir={null}
+        busy={false}
+        act={run}
+      />
+    );
+    expect(screen.getByText(/새 도구가 생깁니다: sum/)).toBeTruthy();
+    expect(screen.getByText(/빠진 테스트: 옛 예시/)).toBeTruthy();
+    expect(screen.getByText("버전 2 승인")).toBeTruthy();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await userEvent.click(screen.getByText("이 테스트 빼기"));
+    expect(remove).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    await userEvent.click(screen.getByText("이 테스트 빼기"));
+    expect(remove).toHaveBeenCalledWith("c", "m-1");
+  });
+});
+
+describe("HooksPanel", () => {
+  const hook = (changes: Partial<HookItem> = {}): HookItem => ({
+    harness_id: "h",
+    harness_title: "집계",
+    key: "monday",
+    kind: "schedule",
+    title: "월요일 집계",
+    request: "집계해 줘",
+    when: "매주 월요일 09:00 (Asia/Seoul)",
+    problem: null,
+    version: 2,
+    version_id: "v2",
+    state: "off",
+    hook_id: null,
+    input_dir: null,
+    next_run_at: null,
+    timezone: "Asia/Seoul",
+    newer: null,
+    runs: [],
+    ...changes,
+  });
+
+  it("shows times in the zone of the schedule", async () => {
+    expect(hookTime("2026-12-28T00:00:00Z", "Asia/Seoul")).toMatch(/12월 28일.*월.*09:00/);
+    const runs = [
+      { id: "r", due_at: "2026-12-21T14:00:00Z", status: "done", reason: null, chat_id: null, can_rerun: false, can_skip: false },
+    ];
+    const abroad = hook({ state: "active", hook_id: "k", timezone: "America/New_York", next_run_at: "2026-12-28T14:00:00Z", runs });
+    vi.spyOn(harnessApi, "hooks").mockResolvedValue([abroad]);
+    render(<HooksPanel />);
+    expect((await screen.findByText(/다음 실행/)).textContent).toMatch(/12월 28일.*09:00/);
+    expect(screen.getByText(/완료/).textContent).toMatch(/12월 21일.*09:00/);
+  });
+
+  it("turns a schedule on only with a folder", async () => {
+    vi.spyOn(harnessApi, "hooks").mockResolvedValue([hook()]);
+    const activate = vi.spyOn(harnessApi, "activateHook").mockResolvedValue({});
+    render(<HooksPanel />);
+    await userEvent.click(await screen.findByText("자동 실행 켜기"));
+    expect((screen.getByText("켜기") as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.type(screen.getByLabelText("자동 실행이 읽을 폴더"), "/data");
+    await userEvent.click(screen.getByText("켜기"));
+    expect(activate).toHaveBeenCalledWith("v2", "monday", "/data");
+  });
+
+  it("lets the user decide a missed run and move to a newer version", async () => {
+    const runs = [
+      { id: "r", due_at: "2026-12-28T00:00:00Z", status: "missed", reason: "잠자기", chat_id: null, can_rerun: true, can_skip: true },
+    ];
+    const newer = { version: 3, version_id: "v3" };
+    const active = hook({ state: "active", hook_id: "k", input_dir: "/data", runs, newer });
+    vi.spyOn(harnessApi, "hooks").mockResolvedValue([active]);
+    const decide = vi.spyOn(harnessApi, "decideHookRun").mockResolvedValue({});
+    const activate = vi.spyOn(harnessApi, "activateHook").mockResolvedValue({});
+    render(<HooksPanel />);
+    await userEvent.click(await screen.findByText("실행 안 함"));
+    expect(decide).toHaveBeenCalledWith("r", false);
+    await userEvent.click(screen.getByText("새 버전으로 옮기기"));
+    await userEvent.click(screen.getByText("버전 3에서 켜기"));
+    expect(activate).toHaveBeenCalledWith("v3", "monday", "/data");
   });
 });

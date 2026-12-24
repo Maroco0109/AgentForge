@@ -11,17 +11,19 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.gateway.auth import get_current_user
-from backend.harness.builder import blockers
+from backend.harness.builder import MIN_RESULT_TESTS, blockers, enough_tests, has_before
 from backend.harness.bundle import (
     PERMISSIONS,
     Harness,
     HarnessError,
     HarnessTest,
+    Hook,
     check_tables,
     safe_filename,
 )
+from backend.harness.errors import ServiceError
 from backend.harness.folders import chat_dir, check_input_dir, decode_file, read_folder
-from backend.harness.service import HarnessService, ServiceError
+from backend.harness.service import HarnessService
 from backend.harness.toolbox import Workspace
 from backend.shared.config import settings
 from backend.shared.models import HarnessChat, User
@@ -90,6 +92,28 @@ class AnswerCorrection(BaseModel):
     expected: dict[str, list[list[Any]]]
 
 
+class ImproveRequest(BaseModel):
+    text: str = Field(default="", max_length=2000)
+
+
+class ProposalChoice(BaseModel):
+    chosen: list[str] = Field(min_length=1, max_length=10)
+
+
+class HookActivation(BaseModel):
+    version_id: uuid.UUID
+    key: str
+    folder: str | None = Field(default=None, max_length=1000)
+
+
+class HookChange(BaseModel):
+    action: Literal["pause", "resume", "release"]
+
+
+class HookRunDecision(BaseModel):
+    rerun: bool
+
+
 def show_chat(service: HarnessService, chat: HarnessChat) -> dict:
     return {
         "id": chat.id,
@@ -98,6 +122,7 @@ def show_chat(service: HarnessService, chat: HarnessChat) -> dict:
         "version_id": chat.version_id,
         "input_dir": chat.input_dir,
         "running": service.running(chat.id),
+        "hook": (chat.state.get("hook") or {}).get("title"),
         "updated_at": chat.updated_at,
     }
 
@@ -191,29 +216,161 @@ async def read_build(
         "assumptions": state.get("assumptions", []),
         "approved_version": state.get("approved_version"),
         "changes": state.get("changes", ""),
+        "version": 1,
+        "base_version": None,
+        "proposals": state.get("proposals", []),
+        "added": None,
+        "can_restore": state.get("phase") == "proposals" and has_before(chat.id),
         "harness": None,
         "tests": [],
         "blockers": [],
     }
     try:
+        base = await service.base(chat)
+        if base:
+            view |= {"version": base[1] + 1, "base_version": base[1]}
         harness = service.draft(chat)
     except HarnessError as exc:
         return view | {"phase": "broken", "blockers": [str(exc)]}
     if harness is None:
         return view
     results = state["results"]
+    known = {t.id for t in base[0].tests} if base else set()
+    if base:
+        view["added"] = _added(base[0], harness)
     keys = ("status", "reason", "actual", "seconds", "calls")
     return view | {
         "harness": harness.model_dump(exclude={"tests", "assumptions"})
-        | {"permissions": PERMISSIONS},
+        | {"permissions": PERMISSIONS, "hooks": [_hook(h) for h in harness.hooks]},
         "tests": [
             exact(t.model_dump())
             | {k: exact(results[t.id][k]) for k in keys}
-            | {"doubt": state.get("doubts", {}).get(t.id)}
+            | {"doubt": state.get("doubts", {}).get(t.id), "from_base": t.id in known}
             for t in harness.tests
         ],
         "blockers": blockers(state, harness),
     }
+
+
+def _hook(hook: Hook) -> dict:
+    return hook.model_dump(include={"id", "kind", "title", "request"}) | {"when": hook.when()}
+
+
+def _added(base: Harness, new: Harness) -> dict:
+    """What a new version adds, named one by one so that nothing grows unnoticed."""
+    skills = {s.name: s for s in base.skills}
+    hooks = {h.id: h for h in base.hooks}
+    changed = [f"스킬 {s.name}" for s in new.skills if skills.get(s.name, s) != s]
+    changed += [f"자동 실행 {h.title}" for h in new.hooks if hooks.get(h.id, h) != h]
+    tools = {t.name for t in base.tools}
+    answers = {t.id: t.expected for t in base.tests}
+    kept = {t.id: t.expected for t in new.tests}
+    return {
+        "skills": [s.name for s in new.skills if s.name not in skills],
+        "tools": [t.name for t in new.tools if t.name not in tools],
+        "hooks": [h.id for h in new.hooks if h.id not in hooks],
+        "changed": changed,
+        "tests_removed": [t.name for t in base.tests if t.id not in kept],
+        "tests_changed": [
+            t.name for t in base.tests if t.id in kept and kept[t.id] != answers[t.id]
+        ],
+    }
+
+
+@router.post("/harnesses/{harness_id}/improve", status_code=201)
+async def improve_harness(
+    harness_id: uuid.UUID,
+    body: ImproveRequest,
+    service: HarnessService = Depends(get_service),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """Open a chat that looks for repeated work in the history of this harness."""
+    try:
+        return show_chat(service, await service.improve(user.id, harness_id, body.text))
+    except ServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+@router.post("/chats/{chat_id}/build/proposals", status_code=202)
+async def choose_proposals(
+    body: ProposalChoice,
+    chat: HarnessChat = Depends(build_chat),
+    service: HarnessService = Depends(get_service),
+) -> dict:
+    """Build a new version with only the proposals the user picked."""
+    known = {p["id"] for p in chat.state.get("proposals", [])}
+    if chat.state.get("phase") != "proposals" or not set(body.chosen) <= known:
+        raise HTTPException(409, "고를 수 있는 제안이 없습니다.")
+    return _build(service, chat, lambda builder: builder.add(body.chosen))
+
+
+@router.post("/chats/{chat_id}/build/restore")
+async def restore_draft(
+    chat: HarnessChat = Depends(build_chat),
+    service: HarnessService = Depends(get_service),
+) -> dict:
+    """Leave the proposals and go back to the draft that was already tested."""
+    try:
+        await service.restore(chat)
+    except ServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return {"restored": True}
+
+
+@router.get("/hooks")
+async def list_hooks(
+    harness_id: uuid.UUID | None = None,
+    service: HarnessService = Depends(get_service),
+    user: User = Depends(get_current_user),
+) -> list[dict]:
+    return await service.hooks.show(user.id, harness_id)
+
+
+@router.post("/hooks", status_code=201)
+async def activate_hook(
+    body: HookActivation,
+    service: HarnessService = Depends(get_service),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """Turn a hook on, separately from approving its version, with the folder it may read."""
+    try:
+        await service.hooks.activate(user.id, body.version_id, body.key, body.folder)
+    except ServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    except HarnessError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"active": True}
+
+
+@router.put("/hooks/{hook_id}")
+async def change_hook(
+    hook_id: uuid.UUID,
+    body: HookChange,
+    service: HarnessService = Depends(get_service),
+    user: User = Depends(get_current_user),
+) -> dict:
+    try:
+        await service.hooks.change(user.id, hook_id, body.action)
+    except ServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    except HarnessError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"changed": True}
+
+
+@router.post("/hook-runs/{run_id}", status_code=202)
+async def decide_hook_run(
+    run_id: uuid.UUID,
+    body: HookRunDecision,
+    service: HarnessService = Depends(get_service),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """The user decides whether a missed or failed run happens after all."""
+    try:
+        await service.hooks.decide(user.id, run_id, body.rerun)
+    except ServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return {"accepted": True}
 
 
 @router.put("/chats/{chat_id}/build/assumptions")
@@ -297,8 +454,22 @@ async def remove_example(
     chat: HarnessChat = Depends(build_chat),
     service: HarnessService = Depends(get_service),
 ) -> dict:
-    if not any(t.id == test_id and t.author == "user" for t in _draft(service, chat).tests):
-        raise HTTPException(404, "직접 넣은 예시만 지울 수 있습니다.")
+    tests = _draft(service, chat).tests
+    found = [t for t in tests if t.id == test_id]
+    try:
+        base = await service.base(chat)
+    except HarnessError as exc:
+        raise HTTPException(409, str(exc)) from None
+    from_base = base is not None and test_id in {t.id for t in base[0].tests}
+    if not found or not (found[0].author == "user" or from_base):
+        raise HTTPException(404, "직접 넣은 예시와 이전 버전의 테스트만 지울 수 있습니다.")
+    covers = found[0].covers
+    if covers and sum(t.covers == covers for t in tests) == 1:
+        raise HTTPException(409, "이 업무를 확인하는 유일한 테스트라 뺄 수 없습니다.")
+    if found[0].author == "model" and not enough_tests([t for t in tests if t.id != test_id]):
+        raise HTTPException(
+            409, f"결과를 확인하는 테스트는 {MIN_RESULT_TESTS}건 이상 있어야 해서 뺄 수 없습니다."
+        )
     return _build(service, chat, lambda builder: builder.remove_example(test_id))
 
 
@@ -374,11 +545,14 @@ async def read_harness(
         raise HTTPException(404, "업무 대화가 아닙니다.")
     try:
         harness, _, _ = await service.approved(chat)
+        harness_id = await service.harness_id(chat)
     except HarnessError as exc:
         raise HTTPException(409, str(exc)) from None
-    return harness.model_dump(
-        include={"title", "summary", "inputs", "rules", "assumptions", "outputs", "model"}
-    )
+    except ServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    keys = {"title", "summary", "inputs", "rules", "assumptions", "outputs", "model"}
+    skills = [s.model_dump(include={"name", "description"}) for s in harness.skills]
+    return harness.model_dump(include=keys) | {"skills": skills, "harness_id": harness_id}
 
 
 def exact(value: Any) -> Any:
