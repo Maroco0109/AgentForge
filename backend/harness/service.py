@@ -699,10 +699,10 @@ class HarnessService:
             if not found:
                 return {"status": "error", "message": "켜져 있는 자동 실행 중에 없습니다."}
             try:
-                await self.hooks.change(chat.user_id, found[0]["hook_id"], arguments["action"])
+                await self.hooks.change(chat.user_id, found[0]["hook_id"], "pause")
             except ServiceError as exc:
                 return {"status": "error", "message": str(exc)}
-            data = {"title": found[0]["title"], "action": arguments["action"]}
+            data = {"title": found[0]["title"], "action": "pause"}
             await run.emit("hook_changed", data)
             return {"status": "done"} | data
 

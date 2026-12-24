@@ -43,8 +43,9 @@ class Outcome:
 CHAT_FRAME = """# 반복 업무와 자동 실행
 - 사용자가 반복되는 업무를 추가하거나 자동으로 돌리고 싶다고 하면 add_repeated_work를 부른다.
   직접 스킬이나 예약을 만들었다고 말하지 않는다.
-- 자동 실행을 물으면 list_hooks로 확인해 답한다. 멈추거나 없애 달라고 하면 stop_hook을 쓴다.
-- 자동 실행을 켜거나 다시 시작하는 것은 사용자가 화면에서만 할 수 있다."""
+- 자동 실행을 물으면 list_hooks로 확인해 답한다. 멈춰 달라고 하면 stop_hook으로 일시정지한다.
+- 자동 실행을 켜거나 다시 시작하거나 해제하는 것은 사용자가 화면에서만 할 수 있다.
+  없애 달라고 하면 일시정지한 뒤, 해제는 화면의 자동 실행 목록에서 할 수 있다고 알린다."""
 
 
 def system_prompt(harness: Harness, today: date | None = None, chat: bool = False) -> str:

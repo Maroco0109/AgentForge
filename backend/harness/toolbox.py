@@ -54,9 +54,10 @@ CHAT_SPECS: dict[str, tuple[str, dict]] = {
     ),
     "list_hooks": ("이 하네스의 자동 실행과 상태, 다음 실행 시각을 돌려준다.", _object()),
     "stop_hook": (
-        "사용자가 요청한 자동 실행을 멈춘다. pause는 일시정지, release는 해제다. "
+        "사용자가 요청한 자동 실행을 일시정지한다. 해제는 사용자가 화면에서만 할 수 있다. "
         "hook에는 list_hooks가 돌려준 hook 값을 쓴다.",
-        _object(hook=TEXT, action=TEXT | {"enum": ["pause", "release"]}),
+        # Text in an input file may talk the model into this, so it must be easy to undo.
+        _object(hook=TEXT, action=TEXT | {"enum": ["pause"]}),
     ),
 }
 
