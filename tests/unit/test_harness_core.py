@@ -3,7 +3,9 @@
 import json
 import os
 import stat
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -361,3 +363,11 @@ def test_a_file_that_cannot_be_read_is_named(tmp_path):
     with pytest.raises(folders.FolderError, match="a.csv: 읽을 수 없습니다") as caught:
         folders.read_folder(tmp_path)
     assert str(tmp_path) not in str(caught.value)
+
+
+def test_the_backend_loads_where_fcntl_does_not_exist():
+    code = "import sys; sys.modules['fcntl'] = None; import backend.gateway.main"
+    root = Path(__file__).parents[2]
+    env = os.environ | {"PYTHONPATH": str(root), "DEBUG": "true"}
+    made = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True)
+    assert made.returncode == 0, made.stderr[-500:]

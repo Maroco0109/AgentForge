@@ -81,6 +81,7 @@ async def run(
     name = f"agentforge-{uuid.uuid4().hex[:16]}"
     process = await asyncio.create_subprocess_exec(
         *docker_args(name, run_id, mounts, command),
+        start_new_session=True,  # Ctrl+C is for the app, which then ends the tool itself
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

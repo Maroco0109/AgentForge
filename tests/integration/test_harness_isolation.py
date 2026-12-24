@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import signal
 import subprocess
 import uuid
@@ -180,6 +181,9 @@ async def test_closing_a_run_removes_its_running_container(make_box):
         if containers(box.run_id):
             break
     assert containers(box.run_id)
+    found = subprocess.run(["pgrep", "-f", f"docker run .*{box.run_id}"], capture_output=True, text=True)
+    [client] = map(int, found.stdout.split())
+    assert os.getpgid(client) != os.getpgid(0), "Ctrl+C in the terminal must not reach the tool"
     await box.close()
     assert (await call)["status"] == "error"
     assert containers(box.run_id) == []

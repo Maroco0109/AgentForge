@@ -1,7 +1,6 @@
 """Chats, background runs, events and approvals of the harness builder."""
 
 import asyncio
-import fcntl
 import logging
 import os
 import time
@@ -82,6 +81,8 @@ class HarnessService:
 
     def _claim_home(self) -> None:
         """A second process would end the runs of the first one as leftovers of a crash."""
+        import fcntl  # Unix only. The rest of the backend must still load on Windows.
+
         home = bundle.home()
         home.mkdir(parents=True, exist_ok=True)
         lock = os.open(home / ".lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -105,8 +106,10 @@ class HarnessService:
         try:
             await self._start()
         except BaseException:
-            await self.server.stop()
-            self._release_home()
+            try:
+                await self.server.stop()
+            finally:
+                self._release_home()
             raise
 
     async def _start(self) -> None:

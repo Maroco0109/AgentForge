@@ -157,6 +157,21 @@ async def test_a_second_process_does_not_start(world):  # noqa: F811
     await second.stop()
 
 
+async def test_a_failed_start_frees_the_home_folder(world, monkeypatch):  # noqa: F811
+    await world.service.stop()
+
+    async def broken(self, sockets=None):
+        raise OSError("no socket")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("uvicorn.Server.serve", broken)
+        with pytest.raises(OSError, match="no socket"):
+            await HarnessService(world.service.sessions).start()
+    second = HarnessService(world.service.sessions)
+    await second.start()
+    await second.stop()
+
+
 async def test_only_the_owner_and_only_when_enabled(world):  # noqa: F811
     chat = await world.chat(version_id=await world.publish())
     stranger = User(id=uuid.uuid4(), email="other@example.com", hashed_password="x", display_name="O")
