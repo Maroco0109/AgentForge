@@ -329,7 +329,9 @@ export function parseCell(raw: string, type: "text" | "integer" | "number"): Cel
   if (text === "") return null;
   if (type === "text") return text;
   const value = Number(text.replace(/,/g, ""));
-  if (!Number.isFinite(value) || (type === "integer" && !Number.isSafeInteger(value))) return undefined;
+  if (!Number.isFinite(value) || (type === "integer" && !Number.isInteger(value))) return undefined;
+  // A larger whole number would be sent with other last digits than the user typed.
+  if (Number.isInteger(value) && !Number.isSafeInteger(value)) return undefined;
   return value;
 }
 

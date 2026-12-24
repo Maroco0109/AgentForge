@@ -13,21 +13,33 @@ export function useHarnessChat(chatId: string) {
   const [events, setEvents] = useState<HarnessEvent[]>([]);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
+  // Kept apart, so that the next poll that works clears it and nothing else.
+  const [pollError, setPollError] = useState("");
   const last = useRef(0);
   const wake = useRef<() => void>(() => {});
 
   useEffect(() => {
     let stopped = false;
+    let loaded = false;
     let timer: ReturnType<typeof setTimeout>;
     last.current = 0;
     setEvents([]);
+    setPollError("");
 
     const poll = async () => {
       clearTimeout(timer);
       let delay = IDLE_MS;
       try {
+        if (!loaded) {
+          // Part of the poll, so a first load that failed is tried again.
+          const value = await harnessApi.chat(chatId);
+          if (stopped) return;
+          loaded = true;
+          setChat(value);
+        }
         const page = await harnessApi.events(chatId, last.current);
         if (stopped) return;
+        setPollError("");
         const fresh = page.events.filter((event) => event.id > last.current);
         if (fresh.length) {
           last.current = fresh[fresh.length - 1].id;
@@ -38,17 +50,13 @@ export function useHarnessChat(chatId: string) {
         if (fresh.length >= PAGE) delay = 0;
       } catch (err) {
         if (stopped) return;
-        setError(err instanceof Error ? err.message : "연결하지 못했습니다.");
+        setPollError(err instanceof Error ? err.message : "연결하지 못했습니다.");
       }
       clearTimeout(timer);
       timer = setTimeout(poll, delay);
     };
 
     wake.current = poll;
-    harnessApi
-      .chat(chatId)
-      .then((value) => !stopped && setChat(value))
-      .catch((err) => !stopped && setError(err.message));
     poll();
     return () => {
       stopped = true;
@@ -70,5 +78,5 @@ export function useHarnessChat(chatId: string) {
     }
   }, []);
 
-  return { chat, setChat, events, running, error, setError, act };
+  return { chat, setChat, events, running, error: error || pollError, act };
 }

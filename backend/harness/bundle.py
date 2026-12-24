@@ -264,7 +264,10 @@ def same_tables(spec: list[TableSpec], left: dict, right: dict) -> bool:
 def canon_cell(value: Any) -> Any:
     if isinstance(value, str):
         return value.strip() or None  # an empty cell; a saved CSV cannot tell the two apart
-    return None if value is None else round(float(value), 6)
+    if value is None or isinstance(value, int):
+        return value  # as a float, large whole numbers would lose digits
+    number = round(value, 6)
+    return int(number) if number.is_integer() else number
 
 
 # --- storage -----------------------------------------------------------------

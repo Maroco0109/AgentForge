@@ -63,6 +63,14 @@ def decode_file(name: str, data: bytes) -> TestFile:
 
 def read_folder(folder: Path) -> list[TestFile]:
     """Read the visible regular files of a linked folder. Links are not followed."""
+    try:
+        return _read_files(folder)
+    except OSError as exc:
+        name = Path(exc.filename).name if exc.filename else folder.name
+        raise FolderError(f"{name}: 읽을 수 없습니다. 접근 권한을 확인해 주세요.") from None
+
+
+def _read_files(folder: Path) -> list[TestFile]:
     files = []
     for name in sorted(os.listdir(folder)):
         if name.startswith(".") or not stat.S_ISREG(os.lstat(folder / name).st_mode):

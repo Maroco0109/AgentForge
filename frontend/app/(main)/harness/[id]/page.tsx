@@ -10,28 +10,43 @@ import WorkPanel from "@/app/components/harness/WorkPanel";
 import { useHarnessChat } from "@/app/components/harness/useHarnessChat";
 import { harnessApi, type BuildView, type WorkHarness } from "@/lib/harness";
 
+const RETRY_MS = 5000;
+
 export default function HarnessChatPage({ params }: { params: { id: string } }) {
   const router = useRouter();
-  const { chat, setChat, events, running, error, setError, act } = useHarnessChat(params.id);
+  const { chat, setChat, events, running, error: chatError, act } = useHarnessChat(params.id);
   const [view, setView] = useState<BuildView | null>(null);
   const [harness, setHarness] = useState<WorkHarness | null>(null);
   const [draft, setDraft] = useState("");
   const [folder, setFolder] = useState("");
   const [confirmations, setConfirmations] = useState(0);
+  // Kept apart, so that the next load that works clears it and nothing else.
+  const [loadError, setLoadError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const error = chatError || loadError;
   const mode = chat?.mode;
 
   useEffect(() => {
     if (!mode) return;
     let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
     const load =
       mode === "build"
         ? harnessApi.build(params.id).then((value) => !stopped && setView(value))
         : harnessApi.workHarness(params.id).then((value) => !stopped && setHarness(value));
-    load.catch((err) => !stopped && setError(err.message));
+    load
+      .then(() => !stopped && setLoadError(""))
+      .catch((err) => {
+        if (stopped) return;
+        setLoadError(err.message);
+        // Nothing else may change in an idle chat, so it asks again by itself.
+        timer = setTimeout(() => setRetry((n) => n + 1), RETRY_MS);
+      });
     return () => {
       stopped = true;
+      clearTimeout(timer);
     };
-  }, [params.id, mode, running, events.length, confirmations, setError]);
+  }, [params.id, mode, running, events.length, confirmations, retry]);
 
   if (!chat) return <p className="p-6 text-sm text-gray-500">{error || "불러오는 중입니다."}</p>;
 

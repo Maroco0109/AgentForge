@@ -70,6 +70,17 @@ async def test_repeated_work_becomes_version_two(world):  # noqa: F811
     assert [(h["key"], h["state"], h["version"]) for h in hooks] == [("monday", "off", 2)]
 
 
+async def test_the_files_of_the_user_are_no_example_for_new_tests(world):  # noqa: F811
+    world.behave(script())
+    tests = approved_sample().tests
+    version = await world.publish(approved_sample().model_copy(update={"tests": tests[::-1]}))
+    await past(world, version, HISTORY)
+    chat, _ = await improve(world, version)
+    assert pick(await choose(world, chat), "build_ready")
+    asked = world.log("tests")
+    assert "가나,정상,300" in asked and "가나,정상,440" not in asked
+
+
 async def test_one_time_work_is_never_proposed(world):  # noqa: F811
     single = proposal(name="once", evidence=[3])
     claims = proposal(name="claimed", evidence=[3], user_words="월말 정산을 스킬로")

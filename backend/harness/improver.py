@@ -255,7 +255,8 @@ class Improver(Builder):
         by_key = {key_of(i): i for i in items}
         need = {k: TESTS_PER[k.split(":")[0]] for k in by_key}
         shown = ("title", "description", "rules", "request")
-        example = next((t for t in base.tests if t.files), None)
+        # An example of the user may hold real data, so only invented files are shown.
+        example = next((t for t in base.tests if t.files and t.author == "model"), None)
         parts = [
             prompts.spec_text(spec_of(base)),
             "# 확인할 항목\n"

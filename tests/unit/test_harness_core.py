@@ -8,7 +8,7 @@ import sys
 import pytest
 from pydantic import ValidationError
 
-from backend.harness import bundle, claude_client
+from backend.harness import bundle, claude_client, folders
 from backend.harness.gate import Grant, Policy, Verdict, decide, text_hash
 from backend.harness.sandbox import hide_values
 from backend.harness.toolbox import BASE_SPECS, render
@@ -339,3 +339,25 @@ def test_an_empty_cell_and_no_value_are_the_same_result():
     row = {"totals": [], "missing": [["B물산", ""]]}
     assert bundle.same_tables(spec, row, {"totals": [], "missing": [["B물산", None]]})
     assert not bundle.same_tables(spec, row, {"totals": [], "missing": [["B물산", "a.csv"]]})
+
+
+def test_large_whole_numbers_keep_every_digit():
+    spec = sample().outputs
+
+    def totals(amount):
+        return {"totals": [["A", amount]], "missing": []}
+
+    big = 9_007_199_254_740_993  # the first whole number a float cannot hold
+    assert bundle.same_tables(spec, totals(big), totals(big))
+    assert not bundle.same_tables(spec, totals(big), totals(big - 1))
+    assert bundle.same_tables(spec, totals(1500), totals(1500.0))
+    assert bundle.same_tables(spec, totals(0.1 + 0.2), totals(0.3))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
+def test_a_file_that_cannot_be_read_is_named(tmp_path):
+    (tmp_path / "a.csv").write_text("거래처\nA\n", encoding="utf-8")
+    (tmp_path / "a.csv").chmod(0)
+    with pytest.raises(folders.FolderError, match="a.csv: 읽을 수 없습니다") as caught:
+        folders.read_folder(tmp_path)
+    assert str(tmp_path) not in str(caught.value)
