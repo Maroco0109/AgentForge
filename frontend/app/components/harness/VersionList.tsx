@@ -60,9 +60,9 @@ function ExportBox({ versionId, check, act, onClose, onChecked }: ExportBoxProps
               </li>
             ))}
           </ul>
-          {check.unchecked.map((folder) => (
-            <p key={folder} className="break-all">
-              읽지 못해 비교하지 못한 입력 폴더: {folder}
+          {check.unchecked.map((path) => (
+            <p key={path} className="break-all">
+              읽지 못해 비교하지 못한 입력 폴더나 파일: {path}
             </p>
           ))}
           {check.words.length > 0 && (

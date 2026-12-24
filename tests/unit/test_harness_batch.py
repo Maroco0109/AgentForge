@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from backend.harness.batch import Target, _good_calls, _repeat, _shared_tests, differences, summary
+from backend.harness.batch import Target, _good_calls, _repeat, _replayable, _shared_tests, differences, summary
 from tests.unit.harness_fixtures import sample
 
 
@@ -65,6 +65,16 @@ def test_a_failure_removes_the_call_that_failed_even_if_they_overlap():
 
     events = [event("tool_started", n, arguments={"n": n}) for n in (1, 2)] + [event("tool_failed", 1)]
     assert [c["arguments"]["n"] for c in _good_calls(events)] == [2]
+
+
+def test_a_recording_that_does_not_say_what_was_saved_is_not_replayed():
+    def calls(*results, saved="r_1"):
+        made = [{"tool": "sum", "arguments": {}} | ({"result_id": r} if r else {}) for r in results]
+        return made + [{"tool": "save_result", "arguments": {"result_id": saved}}]
+
+    assert _replayable(calls("r_1", "r_2")) and _replayable(calls(None))
+    assert not _replayable(calls(None, None)) and not _replayable(calls("r_1")[:1])
+    assert not _replayable([])
 
 
 def test_tests_are_repeated_up_to_the_count():

@@ -238,3 +238,14 @@ def test_the_owner_is_shown_everything_that_seen_stands_for(tmp_path):
     code = "# " + " ".join(names) + f"\n# {long}\n" + SUM_TOOL
     view = prepare(sample(tools=tool(code)), "sum", 1, {}, folders).view()
     assert {*names, long} <= {r["text"] for r in view["review"]}
+
+
+def test_a_file_that_is_not_text_does_not_hide_the_others(tmp_path):
+    (tmp_path / "b.xlsx").write_bytes(b"PK\x03\x04\xff\xfe\x00\x81")
+    (tmp_path / "c.csv").write_bytes(b"a" * (2 * 1024 * 1024 + 1))
+    folders = in_folder(tmp_path, "거래처,금액\n한빛상사,1\n")
+    made = prepare(sample(rules=["한빛상사는 뺀다."]), "sum", 1, {}, folders)
+    assert "한빛상사" in {r["text"] for r in made.review}
+    assert made.unchecked == [f"{folders[0]}/b.xlsx", f"{folders[0]}/c.csv"]
+    with pytest.raises(ServiceError):
+        check(made, None)

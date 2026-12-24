@@ -76,7 +76,8 @@ class Export:
     left_out: int = 0
     blocked: list[dict] = field(default_factory=list)
     review: list[dict] = field(default_factory=list)
-    # Linked folders that could not be compared, so the owner knows what was not checked.
+    # Linked folders, or files in them, that could not be compared, so the owner knows what was
+    # not checked.
     unchecked: list[str] = field(default_factory=list)
     # Words of the owner's files that any harness may use: what looks like a column name, and
     # words of two letters. Only the owner can tell a status from a name.
@@ -132,12 +133,14 @@ def prepare(harness: Harness, slug: str, number: int, report: dict, folders: lis
     values, words = _values([file.content for test in own for file in test.files])
     for folder in folders:
         try:
-            found, first = _values(_read_texts(Path(folder)))
+            texts, unread = _read_texts(Path(folder))
+            found, first = _values(texts)
             if len(found | values) > MAX_VALUES:
                 raise ValueError("too many values to compare")
         except (OSError, ValueError):
             made.unchecked.append(folder)
             continue
+        made.unchecked += unread
         values |= found
         words |= first
     names = {c.name for t in harness.outputs for c in t.columns} | {t.name for t in harness.outputs}
@@ -273,24 +276,33 @@ def _appears(value: str, content: str) -> bool:
     return True
 
 
-def _read_texts(folder: Path) -> list[str]:
-    """Text of the visible regular files in a linked folder. Links are not followed."""
+def _read_texts(folder: Path) -> tuple[list[str], list[str]]:
+    """Text of the visible regular files in a linked folder, and the paths that have none to read.
+
+    Links are not followed.
+    """
     if folder.resolve(strict=True) != folder:
         raise ValueError("the folder moved")
-    texts, left = [], MAX_BYTES * 5
+    texts, unread, left = [], [], MAX_BYTES * 5
     names = [n for n in sorted(os.listdir(folder)) if not n.startswith(".")]
     names = [n for n in names if stat.S_ISREG(os.lstat(folder / n).st_mode)]
     if len(names) > MAX_FILES:
         raise ValueError("too many files to compare")
     for name in names:
-        handle = os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(handle, "rb") as file:
-            data = file.read(MAX_BYTES + 1)
+        try:
+            handle = os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(handle, "rb") as file:
+                data = file.read(MAX_BYTES + 1)
+            if len(data) > MAX_BYTES:
+                raise ValueError("too large to compare")
+            texts.append(_decode(data))
+        except (OSError, ValueError):
+            unread.append(str(folder / name))
+            continue
         left -= len(data)
-        if len(data) > MAX_BYTES or left < 0:
+        if left < 0:
             raise ValueError("too much to compare")
-        texts.append(_decode(data))
-    return texts
+    return texts, unread
 
 
 def _decode(data: bytes) -> str:

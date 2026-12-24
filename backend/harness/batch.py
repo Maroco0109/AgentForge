@@ -326,10 +326,10 @@ class Batches:
         for test in harness.tests:
             seen = results.get(test.id, {})
             calls = _good_calls(seen.get("calls", []))
-            if seen.get("status") == PASSED and any(c["tool"] == "save_result" for c in calls):
+            if seen.get("status") == PASSED and _replayable(calls):
                 found[test.id] = calls
         if not found:
-            raise ServiceError("이 버전을 만들 때 기록한 도구 호출이 없어 모의 테스트를 못 합니다.")
+            raise ServiceError("다시 보낼 수 있는 도구 호출 기록이 없어 모의 테스트를 못 합니다.")
         return found
 
 
@@ -388,6 +388,13 @@ def _good_calls(events: list[dict]) -> list[dict]:
                     del calls[index]
                     break
     return calls
+
+
+def _replayable(calls: list[dict]) -> bool:
+    """Whether the recording says what was saved. Older ones do not name the result of a call."""
+    saved = [c["arguments"].get("result_id") for c in calls if c["tool"] == "save_result"]
+    results = [c.get("result_id") for c in calls if c["tool"] not in BASE_SPECS]
+    return bool(saved) and (len(results) == 1 or set(saved) <= set(results) - {None})
 
 
 def _repeat(tests: list[HarnessTest], count: int) -> list[HarnessTest]:

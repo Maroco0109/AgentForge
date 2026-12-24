@@ -74,7 +74,7 @@ export default function HarnessSidebar() {
   return (
     <aside
       aria-label="하네스"
-      className="hidden w-60 flex-shrink-0 overflow-y-auto border-r border-gray-800 bg-gray-900/50 px-3 py-4 lg:block"
+      className="hidden w-60 flex-shrink-0 overflow-y-auto border-r border-gray-800 bg-gray-900/50 px-3 py-4 xl:block"
     >
       <Link href="/harness" className="px-1.5 text-sm font-semibold text-gray-200 hover:text-white">
         내 하네스
