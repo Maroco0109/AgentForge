@@ -109,6 +109,24 @@ async def test_work_goes_on_without_redis(redis, monkeypatch):
     await lock.release()
 
 
+async def test_a_lock_that_was_set_although_the_answer_got_lost_is_released(redis, monkeypatch):
+    held = redis.set
+
+    async def lose_the_answer(*args, **kwargs):
+        await held(*args, **kwargs)
+        raise TimeoutError
+
+    monkeypatch.setattr(redis, "set", lose_the_answer)
+    lock = await acquire_pipeline_lock("u")
+    assert lock and redis.data
+    await lock.release()
+    assert redis.data == {}
+    redis.data[lock.key] = "someone else"
+    lock = await acquire_pipeline_lock("u")
+    await lock.release()
+    assert redis.data[lock.key] == "someone else"
+
+
 async def test_a_cancelled_pipeline_frees_the_lock(redis, monkeypatch):
     async def allowed(*args):
         return True, 0, 1

@@ -101,6 +101,7 @@ class Batches:
         if kind == "mock":
             calls = await self._recorded(user_id, version_id, target.harness)
             tests = _repeat([t for t in target.harness.tests if t.id in calls], count or MOCK_COUNT)
+            skipped = [t.name for t in target.harness.tests if t.id not in calls]
             groups = [Group(target, tests, level) for level in MOCK_LEVELS]
         elif kind == "live":
             # The owner's own examples say most about real work, so they come first.

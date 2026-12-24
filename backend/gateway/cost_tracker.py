@@ -142,7 +142,9 @@ async def acquire_pipeline_lock(user_id: str) -> PipelineLock | None:
             return None
     except Exception:
         logger.warning("Failed to acquire pipeline lock", exc_info=True)
-        return PipelineLock(user_id, None)  # Allow on error (graceful degradation)
+        # Allow on error (graceful degradation). Redis may have set it although the answer got lost,
+        # so the caller still releases it.
+        return lock
     lock.keep()
     return lock
 

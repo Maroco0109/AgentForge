@@ -193,6 +193,7 @@ export interface Batch {
   reason: string | null;
   created_at: string;
   groups: BatchGroup[];
+  /** Tests that could not be compared, or that have no recording to send again. */
   skipped_tests: string[];
   differences: { name: string; old: BatchSide; new: BatchSide }[];
 }

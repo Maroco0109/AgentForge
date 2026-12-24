@@ -156,10 +156,11 @@ describe("BatchPanel", () => {
         }),
       ],
     });
-    vi.spyOn(harnessApi, "batches").mockResolvedValue([limited, batch()]);
+    vi.spyOn(harnessApi, "batches").mockResolvedValue([limited, batch({ skipped_tests: ["보류 질문"] })]);
     render(<BatchPanel harnessId="h" versions={versions} />);
     await screen.findByText(/남은 요청 3건은 실행하지 않았습니다/);
     expect(screen.getByText("1,010 / 7")).toBeTruthy();
+    expect(screen.getByText(/기록이 없어 뺀 테스트: 보류 질문/)).toBeTruthy();
     expect(screen.getByText(/모델 성능이 아닙니다/)).toBeTruthy();
     expect(screen.getAllByText("99%")).toHaveLength(3);
     expect(screen.getAllByText(/느린 도구/)).toHaveLength(2);

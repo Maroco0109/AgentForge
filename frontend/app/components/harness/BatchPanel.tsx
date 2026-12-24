@@ -119,12 +119,13 @@ function BatchCard({ batch, onCancel }: { batch: Batch; onCancel: () => void }) 
               ))}
             </details>
           )}
-          {batch.skipped_tests.length > 0 && (
-            <p className="mt-1 text-gray-500">
-              두 버전에 공통되지 않아 뺀 테스트: {batch.skipped_tests.join(", ")}
-            </p>
-          )}
         </div>
+      )}
+      {batch.skipped_tests.length > 0 && (
+        <p className="text-xs text-gray-500">
+          {batch.kind === "mock" ? "다시 보낼 도구 호출 기록이 없어" : "두 버전에 공통되지 않아"} 뺀 테스트:{" "}
+          {batch.skipped_tests.join(", ")}
+        </p>
       )}
       {problems.length > 0 && (
         <details className="text-xs text-gray-400">

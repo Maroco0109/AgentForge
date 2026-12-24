@@ -12,7 +12,7 @@ from sqlalchemy import select, update
 from backend.harness import agent, batch, bundle, sandbox, trial
 from backend.harness.service import HarnessService
 from backend.harness.toolbox import Toolbox
-from backend.shared.models import HarnessBatch, HarnessRun, HarnessVersion
+from backend.shared.models import HarnessBatch, HarnessChat, HarnessRun, HarnessVersion
 
 from .harness_improve_support import (
     approve,
@@ -60,6 +60,18 @@ async def ended(world, made, tries=1200):  # noqa: F811
             return row
         await asyncio.sleep(0.05)
     raise AssertionError("the batch did not end")
+
+
+async def measured(world, made):  # noqa: F811
+    """Wait until the first request of a batch has a result."""
+    for _ in range(1200):
+        async with world.service.sessions() as db:
+            harness = (await db.get(HarnessBatch, uuid.UUID(made["id"]))).harness_id
+        rows = (await world.call("GET", f"/harnesses/{harness}/batches", 200)).json()
+        if next(r for r in rows if r["id"] == made["id"])["groups"][0]["counts"]["passed"]:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("nothing was measured")
 
 
 async def start(world, expect=202, **body):  # noqa: F811
@@ -140,6 +152,21 @@ async def test_one_hundred_fixed_requests_add_up(world, two):  # noqa: F811
     assert not any((bundle.home() / "batches").iterdir()), "copies are removed"
 
 
+async def test_tests_without_a_recording_are_named(world, two):  # noqa: F811
+    _, second = two
+    harness = (await world.service.load_version(uuid.UUID(str(second))))[0]
+    async with world.service.sessions() as db:
+        chats = (await db.scalars(select(HarnessChat))).all()
+        chat = next(c for c in chats if c.state.get("approved_version") == str(second))
+        gone = next(t for t in harness.tests if chat.state["results"][t.id]["calls"])
+        results = chat.state["results"] | {gone.id: {"status": "passed", "calls": []}}
+        chat.state = chat.state | {"results": results}
+        await db.commit()
+    row = await ended(world, await start(world, kind="mock", version_id=second, count=2))
+    assert row["status"] == "done" and gone.name in row["skipped_tests"]
+    assert len(row["skipped_tests"]) < len(harness.tests)
+
+
 async def test_a_live_check_measures_the_model_and_starts_no_hook(world, two):  # noqa: F811
     _, second = two
     async with world.service.sessions() as db:
@@ -211,7 +238,7 @@ async def test_a_batch_can_be_stopped_and_blocks_a_second_one(world, two):  # no
 async def test_a_restart_keeps_what_was_measured(world, two):  # noqa: F811
     _, second = two
     made = await start(world, kind="mock", version_id=second)
-    await asyncio.sleep(1.5)
+    await measured(world, made)
     await world.service.stop()
     async with world.service.sessions() as db:
         row = await db.get(HarnessBatch, uuid.UUID(made["id"]))
