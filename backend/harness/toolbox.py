@@ -181,6 +181,9 @@ class Toolbox:
             await self.emit("tool_failed", this | {"reason": message})
             return {"status": "error", "message": message}
         await self.emit("tool_finished", this | _summary(answer))
+        if "tables" in answer:
+            # Only the model gets a shortened copy. The log above has the real row counts.
+            answer["tables"] = _clip(answer["tables"])
         if answer.get("status") == "saved":
             path = str(self.workspace.output_dir / answer["filename"])
             saved = {"filename": answer["filename"], "result_id": answer["result_id"], "path": path}
@@ -253,7 +256,7 @@ class Toolbox:
             # An undeclared name comes from the tool's output, so it may be a value.
             safe = [e for e in errors if not e.startswith("undeclared")] or ["선언하지 않은 표"]
             raise sandbox.SandboxError(text + "; ".join(errors[:5]), text + "; ".join(safe[:5]))
-        return {"result_id": self.workspace.store(tables), "tables": _clip(tables)}
+        return {"result_id": self.workspace.store(tables), "tables": tables}
 
     def _save_text(self, arguments: Any) -> str | None:
         if not isinstance(arguments, dict):

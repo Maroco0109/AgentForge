@@ -8,7 +8,7 @@ import ChatLog from "@/app/components/harness/ChatLog";
 import RunPanel from "@/app/components/harness/RunPanel";
 import WorkPanel from "@/app/components/harness/WorkPanel";
 import { useHarnessChat } from "@/app/components/harness/useHarnessChat";
-import { harnessApi, type BuildView, type WorkHarness } from "@/lib/harness";
+import { FOLDER_NOTICE, harnessApi, type BuildView, type WorkHarness } from "@/lib/harness";
 
 const RETRY_MS = 5000;
 
@@ -121,6 +121,7 @@ export default function HarnessChatPage({ params }: { params: { id: string } }) 
               </button>
             </div>
           )}
+          {!approved && <p className="text-xs text-gray-500">{FOLDER_NOTICE}</p>}
           <div className="flex gap-2">
             <textarea
               value={draft}

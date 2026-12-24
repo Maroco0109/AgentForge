@@ -118,6 +118,7 @@ async def login_problem() -> str | None:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             env=clean_env(),
+            start_new_session=True,  # cut off by Ctrl+C it would look like a missing login
         )
         out, _ = await asyncio.wait_for(process.communicate(), LOGIN_TIMEOUT)
         status = json.loads(out)

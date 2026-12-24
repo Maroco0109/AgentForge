@@ -167,6 +167,7 @@ async def test_restart_in_the_middle_of_a_change_goes_back(world):  # noqa: F811
     # What a crash leaves behind: the phase, and the draft saved before the change.
     await world.service.update_chat(uuid.UUID(chat), state=crashed)
     backup.write_text(kept)
+    await world.service.stop()
     await world.service.start()
     assert await state(world, chat) == before
 

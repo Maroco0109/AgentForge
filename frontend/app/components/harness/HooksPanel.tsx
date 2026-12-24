@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { harnessApi, type HookItem, type HookRun } from "@/lib/harness";
+import { FOLDER_NOTICE, harnessApi, type HookItem, type HookRun } from "@/lib/harness";
 
 const STATE: Record<HookItem["state"], [string, string]> = {
   off: ["꺼짐", "text-gray-400"],
@@ -133,6 +133,7 @@ function HookCard({ hook, act }: { hook: HookItem; act: Act }) {
               className="w-full rounded border border-gray-700 bg-gray-950 px-2 py-1.5 text-xs text-gray-200 focus:border-primary-500 focus:outline-none"
             />
           )}
+          {scheduled && <p className="text-xs text-gray-500">{FOLDER_NOTICE}</p>}
           <div className="flex gap-2">
             <button
               disabled={scheduled && !folder.trim() && !hook.input_dir}

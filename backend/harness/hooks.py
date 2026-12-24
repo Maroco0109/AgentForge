@@ -203,7 +203,8 @@ class Hooks:
 
     async def finished(self, chat_id: uuid.UUID, status: str, reason: str | None) -> None:
         """Follow the run of a hook's own chat, also when the user answers a question there."""
-        ended = {"completed": "done", "failed": "failed", "cancelled": "cancelled"}
+        same = ("failed", "cancelled", "interrupted")
+        ended = {"completed": "done"} | {name: name for name in same}
         async with self.sessions() as db:
             await db.execute(
                 update(HarnessHookRun)

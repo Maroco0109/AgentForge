@@ -323,6 +323,10 @@ export async function fileToBase64(file: File): Promise<string> {
   return btoa(text);
 }
 
+/** Shown where a folder is linked: hidden files are not listed, but a generated tool can open them. */
+export const FOLDER_NOTICE =
+  "만든 도구는 숨김 파일(.env 등)과 하위 폴더까지 이 폴더 전체를 읽을 수 있습니다. 업무에 쓸 파일만 모은 폴더를 연결하세요.";
+
 /** Turn what the user typed into a table cell. Returns undefined when it does not fit. */
 export function parseCell(raw: string, type: "text" | "integer" | "number"): Cell | undefined {
   const text = raw.trim();
