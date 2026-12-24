@@ -11,6 +11,8 @@ import {
   type Tables,
 } from "@/lib/harness";
 import AnswerEditor from "./AnswerEditor";
+import HooksPanel from "./HooksPanel";
+import ProposalPicker from "./ProposalPicker";
 import ResultTables from "./ResultTables";
 
 type Act = (request: () => Promise<unknown>) => Promise<boolean>;
@@ -122,6 +124,18 @@ function TestRow({ test, outputs, chatId, busy, act }: TestRowProps) {
                   className="text-gray-400 hover:text-red-400 disabled:text-gray-600"
                 >
                   예시 빼기
+                </button>
+              )}
+              {test.from_base && test.author === "model" && (
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    if (window.confirm(`이전 버전의 테스트를 새 버전에서 뺄까요?\n${test.name}`))
+                      act(() => harnessApi.removeExample(chatId, test.id));
+                  }}
+                  className="text-gray-400 hover:text-red-400 disabled:text-gray-600"
+                >
+                  이 테스트 빼기
                 </button>
               )}
             </div>
@@ -239,7 +253,28 @@ export default function BuildPanel({ chatId, view, inputDir, busy, act }: BuildP
         >
           이 하네스로 업무 시작
         </button>
+        {view.base_version !== null && (
+          <div className="space-y-2 pt-3">
+            <h3 className="text-xs font-semibold text-gray-400">
+              자동 실행 — 승인만으로는 켜지지 않습니다
+            </h3>
+            <HooksPanel />
+          </div>
+        )}
       </div>
+    );
+  }
+  if (view?.phase === "proposals") {
+    return (
+      <ProposalPicker
+        key={view.proposals.map((p) => p.id).join()}
+        chatId={chatId}
+        proposals={view.proposals}
+        canRestore={view.can_restore}
+        version={view.version}
+        busy={busy}
+        act={act}
+      />
     );
   }
   const harness = view?.harness;
@@ -250,7 +285,9 @@ export default function BuildPanel({ chatId, view, inputDir, busy, act }: BuildP
           ? view.blockers.join(" ")
           : view?.phase === "stopped"
             ? "만들기가 중단되었습니다. 메시지를 다시 보내면 처음부터 만듭니다."
-            : "하네스가 만들어지면 규칙과 테스트 결과가 여기에 나옵니다."}
+            : view?.base_version
+              ? "지난 이력에서 찾은 반복 업무와 테스트 결과가 여기에 나옵니다."
+              : "하네스가 만들어지면 규칙과 테스트 결과가 여기에 나옵니다."}
       </div>
     );
   }
@@ -258,14 +295,43 @@ export default function BuildPanel({ chatId, view, inputDir, busy, act }: BuildP
   const failed = view.tests.some((test) => test.status !== "passed");
   const groups: [string, BuildTest[]][] = [
     ["내가 넣은 예시", view.tests.filter((test) => test.author === "user")],
-    ["모델이 만든 테스트", view.tests.filter((test) => test.author === "model")],
+    ["모델이 만든 테스트", view.tests.filter((t) => t.author === "model" && !t.from_base)],
+    ["이전 버전의 테스트", view.tests.filter((t) => t.author === "model" && t.from_base)],
   ];
+  const added = view.added;
   return (
     <div>
       <div className="border-b border-gray-800 px-5 py-4">
         <h2 className="text-base font-semibold text-gray-100">{harness.title}</h2>
         <p className="mt-1 text-sm text-gray-400">{harness.summary}</p>
       </div>
+      {added && (
+        <Section title={`버전 ${view.base_version}에서 늘어나는 것`}>
+          <Lines
+            items={[
+              ...harness.skills
+                .filter((s) => added.skills.includes(s.name))
+                .map((s) => `스킬 ${s.name}: ${s.description}`),
+              ...added.changed.map((name) => `${name}: 이전 버전의 내용을 바꿉니다.`),
+              ...harness.hooks
+                .filter((h) => added.hooks.includes(h.id))
+                .map((h) => `자동 실행 ${h.title}: ${h.when} (승인 뒤 따로 켜야 합니다)`),
+            ]}
+          />
+          {added.tools.length > 0 && (
+            <p className="mt-2 text-sm text-amber-300">
+              새 도구가 생깁니다: {added.tools.join(", ")}. 아래에서 코드를 확인해 주세요. 권한은 그대로입니다.
+            </p>
+          )}
+          {(added.tests_removed.length > 0 || added.tests_changed.length > 0) && (
+            <p className="mt-2 text-xs text-amber-300">
+              {added.tests_removed.length > 0 &&
+                `이전 버전에서 빠진 테스트: ${added.tests_removed.join(", ")}. `}
+              {added.tests_changed.length > 0 && `정답을 고친 테스트: ${added.tests_changed.join(", ")}.`}
+            </p>
+          )}
+        </Section>
+      )}
       <Section title="규칙">
         <Lines items={harness.rules} />
       </Section>
@@ -297,7 +363,7 @@ export default function BuildPanel({ chatId, view, inputDir, busy, act }: BuildP
       {view.changes && (
         <Section title="바뀐 부분">
           <details>
-            <summary className="cursor-pointer text-sm text-gray-200">이전 초안과 비교</summary>
+            <summary className="cursor-pointer text-sm text-gray-200">{view.base_version ? `이전 버전(${view.base_version})과 비교` : "이전 초안과 비교"}</summary>
             <pre className="mt-2 max-h-80 overflow-auto rounded bg-gray-950 p-3 text-xs">
               {view.changes.split("\n").map((line, i) => (
                 <span
@@ -311,7 +377,9 @@ export default function BuildPanel({ chatId, view, inputDir, busy, act }: BuildP
           </details>
         </Section>
       )}
-      {groups.map(([title, tests]) => (
+      {groups
+        .filter(([title, tests]) => tests.length > 0 || title !== "이전 버전의 테스트")
+        .map(([title, tests]) => (
         <Section key={title} title={`${title} (${tests.length}건)`}>
           <div className="space-y-2">
             {tests.map((test) => (
@@ -345,7 +413,16 @@ export default function BuildPanel({ chatId, view, inputDir, busy, act }: BuildP
           ]}
         />
       </Section>
-      <Section title="도구와 지침">
+      <Section title="스킬, 도구와 지침">
+        {harness.skills.map((skill) => (
+          <details key={skill.name} className="mb-2">
+            <summary className="cursor-pointer text-sm text-gray-200">스킬 {skill.name}</summary>
+            <p className="mt-1 text-xs text-gray-400">{skill.description}</p>
+            <p className="mt-2 whitespace-pre-wrap rounded bg-gray-950 p-3 text-xs text-gray-300">
+              {skill.body}
+            </p>
+          </details>
+        ))}
         {harness.tools.map((tool) => (
           <details key={tool.name} className="mb-2">
             <summary className="cursor-pointer text-sm text-gray-200">{tool.name}</summary>
@@ -374,7 +451,7 @@ export default function BuildPanel({ chatId, view, inputDir, busy, act }: BuildP
             onClick={() => act(() => harnessApi.approve(chatId))}
             className="rounded bg-primary-600 px-4 py-2 text-sm font-medium text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:bg-gray-700 disabled:text-gray-400"
           >
-            버전 1로 승인
+            버전 {view.version} 승인
           </button>
           {failed && (
             <button

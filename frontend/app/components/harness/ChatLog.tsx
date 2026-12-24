@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   downloadResult,
   harnessApi,
@@ -17,6 +18,9 @@ const TOOL_LABELS: Record<string, string> = {
   read_skill: "스킬 읽기",
   ask_user: "사용자에게 질문",
   save_result: "결과 저장",
+  add_repeated_work: "반복 업무 추가 요청",
+  list_hooks: "자동 실행 확인",
+  stop_hook: "자동 실행 멈추기",
 };
 const TEST_LABELS: Record<string, string> = {
   passed: "통과",
@@ -34,6 +38,8 @@ function activity(event: HarnessEvent): string | null {
   switch (kind) {
     case "folder_linked":
       return `입력 폴더 연결: ${text(data.path)}`;
+    case "hook_changed":
+      return `자동 실행 ${data.action === "pause" ? "일시정지" : "해제"}: ${text(data.title)}`;
     case "build_step":
       return text(data.text);
     case "build_test":
@@ -163,6 +169,9 @@ export default function ChatLog({
           case "user_message":
             return (
               <Bubble key={event.id} mine>
+                {data.hook ? (
+                  <span className="mb-1 block text-xs opacity-80">자동 실행 · {text(data.when)}</span>
+                ) : null}
                 {text(data.text)}
               </Bubble>
             );
@@ -182,6 +191,28 @@ export default function ChatLog({
                 {(data.questions as string[]).map((q, i) => `${i + 1}. ${q}`).join("\n")}
               </Bubble>
             );
+          case "proposals_ready": {
+            const titles = data.titles as string[];
+            return (
+              <Bubble key={event.id}>
+                {[
+                  titles.length > 0 &&
+                    `추가할 만한 업무 ${titles.length}가지를 찾았습니다. 오른쪽에서 골라 주세요.\n${titles.map((t) => `· ${t}`).join("\n")}`,
+                  text(data.message),
+                ]
+                  .filter(Boolean)
+                  .join("\n")}
+              </Bubble>
+            );
+          }
+          case "improve_opened":
+            return (
+              <Bubble key={event.id}>
+                <Link href={`/harness/${text(data.chat_id)}`} className="text-primary-300 underline">
+                  {text(data.title)} — 제안 보러 가기
+                </Link>
+              </Bubble>
+            );
           case "build_ready":
             return (
               <Bubble key={event.id}>
@@ -194,7 +225,7 @@ export default function ChatLog({
           case "harness_approved":
             return (
               <Bubble key={event.id}>
-                {`'${text(data.title)}' 버전 ${data.version}을 승인했습니다. 이제 업무에 쓸 수 있습니다.`}
+                {`'${text(data.title)}' 버전 ${data.version} 승인을 마쳤습니다. 이제 업무에 쓸 수 있습니다.`}
               </Bubble>
             );
           case "file_saved":

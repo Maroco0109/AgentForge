@@ -23,6 +23,8 @@ export interface HarnessChat {
   version_id: string | null;
   input_dir: string | null;
   running: boolean;
+  /** Title of the hook that started this chat, if any. */
+  hook: string | null;
   updated_at: string;
 }
 
@@ -65,6 +67,55 @@ export interface BuildTest {
   seconds: number | null;
   confirmed_by_user: boolean;
   doubt: string | null;
+  from_base: boolean;
+}
+
+export interface Proposal {
+  id: string;
+  kind: "skill" | "schedule" | "after_run";
+  title: string;
+  description: string;
+  rules: string[];
+  request: string;
+  when?: string;
+  /** The user's own words about this work, or empty when it comes from the history. */
+  asked: string;
+  in_draft: boolean;
+  /** The user asked for a change to what the draft has. */
+  changed?: boolean;
+  /** Set when it changes something that exists: tests of the old version that go away. */
+  replaces?: string[];
+  evidence: { date: string; request: string }[];
+}
+
+export interface HookRun {
+  id: string;
+  due_at: string;
+  status: string;
+  reason: string | null;
+  chat_id: string | null;
+  can_rerun: boolean;
+  /** Also true for a hook that is off, so that old runs can be put aside. */
+  can_skip: boolean;
+}
+
+export interface HookItem {
+  harness_id: string;
+  harness_title: string;
+  key: string;
+  kind: "schedule" | "after_run";
+  title: string;
+  request: string;
+  when: string;
+  problem: string | null;
+  version: number;
+  version_id: string;
+  state: "off" | "active" | "paused";
+  hook_id: string | null;
+  input_dir: string | null;
+  next_run_at: string | null;
+  newer: { version: number; version_id: string } | null;
+  runs: HookRun[];
 }
 
 export interface BuildView {
@@ -72,6 +123,18 @@ export interface BuildView {
   assumptions: { text: string; confirmed: boolean }[];
   approved_version: string | null;
   changes: string;
+  version: number;
+  base_version: number | null;
+  proposals: Proposal[];
+  can_restore: boolean;
+  added: {
+    skills: string[];
+    tools: string[];
+    hooks: string[];
+    changed: string[];
+    tests_removed: string[];
+    tests_changed: string[];
+  } | null;
   harness: {
     title: string;
     summary: string;
@@ -81,6 +144,8 @@ export interface BuildView {
     rules: string[];
     outputs: OutputTable[];
     tools: { name: string; description: string; code: string }[];
+    skills: { name: string; description: string; body: string }[];
+    hooks: { id: string; kind: string; title: string; request: string; when: string }[];
     permissions: { allow: string[]; ask: string[]; deny: string[] };
   } | null;
   tests: BuildTest[];
@@ -95,6 +160,8 @@ export interface WorkHarness {
   rules: string[];
   assumptions: string[];
   outputs: OutputTable[];
+  skills: { name: string; description: string }[];
+  harness_id: string;
 }
 
 const send = (method: string, body?: unknown): RequestInit => ({
@@ -134,6 +201,19 @@ export const harnessApi = {
   fix: (id: string) => apiFetch(`${BASE}/chats/${id}/build/fix`, send("POST")),
   approve: (id: string) =>
     apiFetch<{ version_id: string }>(`${BASE}/chats/${id}/build/approve`, send("POST")),
+  improve: (harnessId: string, text = "") =>
+    apiFetch<HarnessChat>(`${BASE}/harnesses/${harnessId}/improve`, send("POST", { text })),
+  chooseProposals: (id: string, chosen: string[]) =>
+    apiFetch(`${BASE}/chats/${id}/build/proposals`, send("POST", { chosen })),
+  restoreDraft: (id: string) => apiFetch(`${BASE}/chats/${id}/build/restore`, send("POST")),
+  hooks: (harnessId?: string) =>
+    apiFetch<HookItem[]>(`${BASE}/hooks${harnessId ? `?harness_id=${harnessId}` : ""}`),
+  activateHook: (versionId: string, key: string, folder: string | null) =>
+    apiFetch(`${BASE}/hooks`, send("POST", { version_id: versionId, key, folder })),
+  changeHook: (id: string, action: "pause" | "resume" | "release") =>
+    apiFetch(`${BASE}/hooks/${id}`, send("PUT", { action })),
+  decideHookRun: (id: string, rerun: boolean) =>
+    apiFetch(`${BASE}/hook-runs/${id}`, send("POST", { rerun })),
   workHarness: (id: string) => apiFetch<WorkHarness>(`${BASE}/chats/${id}/harness`),
   result: (id: string, resultId: string) =>
     apiFetch<Tables>(`${BASE}/chats/${id}/results/${resultId}`),
@@ -177,6 +257,7 @@ export function pendingApproval(events: HarnessEvent[]): string | null {
   for (const event of events) {
     if (event.kind === "approval_requested") pending = String(event.data.approval_id);
     if (event.kind === "approval_decided" || event.kind === "user_message") pending = null;
+    if (event.kind === "run_failed" && event.data.status === "expired") pending = null;
   }
   return pending;
 }
