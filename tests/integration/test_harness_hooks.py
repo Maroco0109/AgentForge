@@ -467,13 +467,13 @@ async def test_a_missing_folder_fails_the_run_with_a_reason(world, clock):  # no
     assert status == "failed" and "폴더" in reason
 
 
-async def test_the_agent_can_look_and_stop_but_not_start(world, clock):  # noqa: F811
+async def test_the_agent_can_look_and_pause_but_not_start_or_release(world, clock):  # noqa: F811
     version = await turn_on(world, SCHEDULED)
     world.behave(
         script(
             "def work(prompt, system, call):\n"
             "    before = call('list_hooks', {})\n"
-            "    tried = call('stop_hook', {'hook': 'monday', 'action': 'resume'})\n"
+            "    tried = [call('stop_hook', {'hook': 'monday', 'action': a}) for a in ('resume', 'release')]\n"
             "    done = call('stop_hook', {'hook': 'monday', 'action': 'pause'})\n"
             "    unknown = call('stop_hook', {'hook': 'nope', 'action': 'pause'})\n"
             "    opened = [call('add_repeated_work', {}) for _ in range(3)]\n"
@@ -483,7 +483,7 @@ async def test_the_agent_can_look_and_stop_but_not_start(world, clock):  # noqa:
     chat = await world.chat(version_id=version)
     events = await world.say(chat, "자동 실행을 멈춰 줘")
     text = pick(events, "assistant_text")[0]["text"]
-    assert "2026-12-28 09:00 (Asia/Seoul)" in text and '"denied"' in text
+    assert "2026-12-28 09:00 (Asia/Seoul)" in text and text.count('"denied"') == 2
     assert pick(events, "hook_changed"), text
     assert pick(events, "hook_changed") == [{"title": "월요일 집계", "action": "pause"}]
     assert (await shown(world))["state"] == "paused"
