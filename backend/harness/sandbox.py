@@ -37,6 +37,10 @@ class SandboxError(Exception):
         self.safe = safe or message
 
 
+class SandboxTimeout(SandboxError):
+    """The container did not end in time."""
+
+
 @dataclass(frozen=True)
 class Mount:
     source: Path
@@ -108,7 +112,7 @@ async def run(
             code = await process.wait()
         finished = True
     except TimeoutError as exc:
-        raise SandboxError(f"tool did not finish within {timeout:.0f} seconds") from exc
+        raise SandboxTimeout(f"tool did not finish within {timeout:.0f} seconds") from exc
     finally:
         if not finished:
             for job in jobs:

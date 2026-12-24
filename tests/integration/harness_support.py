@@ -87,6 +87,8 @@ class World:
         for _ in range(1200):
             page = (await self.call("GET", f"/chats/{chat_id}/events?after={after}")).json()
             if not page["running"]:
+                # pytest shows this only when the test fails.
+                print("run failed:", pick(page["events"], "run_failed") or "no")
                 return page["events"]
             await asyncio.sleep(0.05)
         raise AssertionError("run did not end")
