@@ -1,5 +1,6 @@
 """Harness format, permission gate and Claude Code client."""
 
+import ast
 import json
 import os
 import stat
@@ -371,3 +372,13 @@ def test_the_backend_loads_where_fcntl_does_not_exist():
     env = os.environ | {"PYTHONPATH": str(root), "DEBUG": "true"}
     made = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, text=True)
     assert made.returncode == 0, made.stderr[-500:]
+
+
+def test_no_child_process_gets_the_ctrl_c_meant_for_the_app():
+    seen = {}
+    for path in Path(bundle.__file__).parent.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "create_subprocess_exec":
+                options = {k.arg: getattr(k.value, "value", None) for k in node.keywords}
+                seen[f"{path.name}:{node.lineno}"] = options.get("start_new_session")
+    assert seen and all(value is True for value in seen.values()), seen
