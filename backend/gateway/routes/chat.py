@@ -14,7 +14,6 @@ from backend.gateway.cost_tracker import (
     acquire_pipeline_lock,
     check_budget,
     record_cost,
-    release_pipeline_lock,
 )
 from backend.gateway.rate_limiter import (
     get_redis,
@@ -242,7 +241,8 @@ async def _process_discussion_response(
             return
 
         # Per-user pipeline lock to prevent TOCTOU race condition
-        if not await acquire_pipeline_lock(user_id):
+        lock = await acquire_pipeline_lock(user_id)
+        if lock is None:
             await manager.send_personal_message(
                 json.dumps(
                     {
@@ -262,7 +262,7 @@ async def _process_discussion_response(
             if result.total_cost:
                 await record_cost(user_id, result.total_cost)
         finally:
-            await release_pipeline_lock(user_id)
+            await lock.release()
 
         # Send final result
         await manager.send_personal_message(

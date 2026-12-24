@@ -17,7 +17,6 @@ from backend.gateway.cost_tracker import (
     acquire_pipeline_lock,
     check_budget,
     record_cost,
-    release_pipeline_lock,
 )
 from backend.pipeline.orchestrator import PipelineOrchestrator
 from backend.pipeline.result import PipelineResult
@@ -84,53 +83,53 @@ async def _execute_pipeline_core(
         )
 
     # Per-user pipeline lock to prevent TOCTOU race condition
-    if not await acquire_pipeline_lock(user_id_str):
+    lock = await acquire_pipeline_lock(user_id_str)
+    if lock is None:
         del _pipeline_runs[pipeline_id]
         raise HTTPException(
             status_code=429,
             detail="A pipeline is already running. Please wait for it to complete.",
         )
 
-    # Get user-specific LLM router (BYOK)
     try:
-        async with AsyncSessionLocal() as session:
-            user_router = await get_user_router(user_id_str, session)
-    except ValueError:
-        del _pipeline_runs[pipeline_id]
-        await release_pipeline_lock(user_id_str)
-        raise HTTPException(
-            status_code=400,
-            detail="LLM API key is not configured. Please register a key in settings.",
-        )
-    except Exception:
-        logger.exception("Failed to get user LLM router")
-        del _pipeline_runs[pipeline_id]
-        await release_pipeline_lock(user_id_str)
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to initialize LLM router. Please try again.",
-        )
+        # Get user-specific LLM router (BYOK)
+        try:
+            async with AsyncSessionLocal() as session:
+                user_router = await get_user_router(user_id_str, session)
+        except ValueError:
+            del _pipeline_runs[pipeline_id]
+            raise HTTPException(
+                status_code=400,
+                detail="LLM API key is not configured. Please register a key in settings.",
+            )
+        except Exception:
+            logger.exception("Failed to get user LLM router")
+            del _pipeline_runs[pipeline_id]
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to initialize LLM router. Please try again.",
+            )
 
-    orchestrator = PipelineOrchestrator(router=user_router)
+        orchestrator = PipelineOrchestrator(router=user_router)
 
-    try:
-        result = await orchestrator.execute(design=design)
-        _pipeline_runs[pipeline_id]["status"] = result.status
-        _pipeline_runs[pipeline_id]["result"] = result
-        # Record cost
-        if result.total_cost:
-            await record_cost(user_id_str, result.total_cost)
-    except Exception as e:
-        logger.error(f"Pipeline execution failed: {e}", exc_info=True)
-        _pipeline_runs[pipeline_id]["status"] = "failed"
-        result = PipelineResult(
-            design_name=design.name,
-            status="failed",
-            error="Pipeline execution failed. Please try again.",
-        )
-        _pipeline_runs[pipeline_id]["result"] = result
+        try:
+            result = await orchestrator.execute(design=design)
+            _pipeline_runs[pipeline_id]["status"] = result.status
+            _pipeline_runs[pipeline_id]["result"] = result
+            # Record cost
+            if result.total_cost:
+                await record_cost(user_id_str, result.total_cost)
+        except Exception as e:
+            logger.error(f"Pipeline execution failed: {e}", exc_info=True)
+            _pipeline_runs[pipeline_id]["status"] = "failed"
+            result = PipelineResult(
+                design_name=design.name,
+                status="failed",
+                error="Pipeline execution failed. Please try again.",
+            )
+            _pipeline_runs[pipeline_id]["result"] = result
     finally:
-        await release_pipeline_lock(user_id_str)
+        await lock.release()
 
     return PipelineStatusResponse(
         pipeline_id=pipeline_id,
