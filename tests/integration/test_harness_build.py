@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from backend.harness import bundle
+from backend.harness import bundle, sandbox
 from tests.unit.harness_fixtures import SUM_TOOL, sample
 
 from .harness_support import docker_image, pick, world  # noqa: F401
@@ -324,3 +324,26 @@ async def test_failed_call_ends_the_other_call(world):  # noqa: F811
     for pid in world.log("pid").replace("=====", "").split():
         with pytest.raises(ProcessLookupError):
             os.kill(int(pid), 0)
+
+
+@pytest.mark.parametrize("stalls, asks, end", [(1, 4, "run_finished"), (9, 2, "run_failed")])
+async def test_a_stalled_preview_is_asked_for_once_more(world, monkeypatch, stalls, asks, end):  # noqa: F811
+    real, asked = sandbox.run_json, []
+    sleeper = world.tmp / "sleeper.py"
+    sleeper.write_text("import time\ntime.sleep(60)\n")
+
+    async def run_json(run_id, mounts, script, payload, timeout):
+        if script.name != "files.py":
+            return await real(run_id, mounts, script, payload, timeout)
+        asked.append(payload["action"])
+        if len(asked) <= stalls:  # a real container that is still busy after a second
+            script, timeout = sleeper, 1 - sandbox.STARTUP_GRACE
+        return await real(run_id, mounts, script, payload, timeout)
+
+    monkeypatch.setattr(sandbox, "run_json", run_json)
+    world.behave(script())
+    events = await world.say(await world.chat("build"), "만들어 줘")
+    assert pick(events, end)
+    assert asked[:2] == ["list", "list"] and len(asked) == asks
+    label = f"label={sandbox.LABEL}={events[0]['run_id']}"
+    assert await sandbox._docker("ps", "-aq", "--filter", label) == (0, "")

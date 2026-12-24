@@ -89,7 +89,11 @@ class Builder:
         script, run_id = BUILTIN / "files.py", str(self.run.run_id)
 
         async def ask(request: dict) -> dict:
-            return await sandbox.run_json(run_id, mount, script, request, BUILTIN_TIMEOUT)
+            try:
+                return await sandbox.run_json(run_id, mount, script, request, BUILTIN_TIMEOUT)
+            except sandbox.SandboxTimeout:
+                # A container sometimes stalls while starting. This only reads, so ask again.
+                return await sandbox.run_json(run_id, mount, script, request, BUILTIN_TIMEOUT)
 
         names = [f["name"] for f in (await ask({"action": "list"}))["files"]][:5]
         shapes = await asyncio.gather(*(ask({"action": "preview", "file": n}) for n in names))
