@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
 
 const NAV_ITEMS = [
+  { href: "/harness", label: "My Harness", icon: "\uD83E\uDDF0" },
   { href: "/dashboard", label: "Dashboard", icon: "\uD83D\uDCCA" },
   { href: "/conversations", label: "Conversations", icon: "\uD83D\uDCAC" },
   { href: "/pipeline-editor", label: "Pipeline Editor", icon: "\u26A1" },
