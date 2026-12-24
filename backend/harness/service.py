@@ -614,7 +614,14 @@ class HarnessService:
         async def listed() -> list[dict]:
             return await self.hooks.show(chat.user_id, await self.harness_id(chat))
 
+        asked = False
+
         async def add(arguments: dict) -> dict:
+            nonlocal asked
+            if asked:
+                return {"status": "error", "message": "한 요청에서 한 번만 부를 수 있다."}
+            # Set before anything is awaited, so that parallel calls cannot slip by.
+            asked = True
             # The user's own message goes along, not the agent's version of it.
             earlier = await self._earlier(chat.id, said)
             harness = await self.harness_id(chat)
@@ -736,6 +743,11 @@ class HarnessService:
                 await run.emit("question", {"text": outcome.question})
             if outcome.status == "completed" and outcome.saved:
                 await self.hooks.after_run(chat, run.run_id)
+            # The folder also holds what was saved before a question. Hidden files are leftovers.
+            saved = any(not f.name.startswith(".") for f in (base / "output").iterdir())
+            if planned and outcome.status == "completed" and not saved:
+                reason = "저장한 결과 없이 끝났습니다. 대화에서 이유를 확인해 주세요."
+                return RunResult("failed", reason, outcome.model, outcome.usage)
             return RunResult(outcome.status, None, outcome.model, outcome.usage)
 
         self.spawn(chat.id, "work", job)

@@ -193,6 +193,7 @@ function ExampleForm({ chatId, outputs, inputDir, busy, act }: ExampleFormProps)
       <p className="text-xs text-gray-400">
         결과를 보기 전에, 이미 정답을 아는 예시를 적어 주세요. 모델이 요청을 잘못 이해했는지 찾는
         가장 확실한 방법입니다. 실제 개인정보 대신 합성하거나 익명 처리한 데이터를 쓰세요.
+        통과하지 못한 예시를 고치게 하면 파일 내용이 그대로 모델에 전송됩니다.
       </p>
       <input
         value={request}

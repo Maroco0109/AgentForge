@@ -1,9 +1,10 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import BatchPanel from "@/app/components/harness/BatchPanel";
 import HarnessSidebar from "@/app/components/harness/HarnessSidebar";
 import RunPanel from "@/app/components/harness/RunPanel";
+import { useHarnessChat } from "@/app/components/harness/useHarnessChat";
 import VersionList from "@/app/components/harness/VersionList";
 import * as lib from "@/lib/harness";
 import type { Batch, BatchGroup, ExportCheck, HarnessChat, HarnessEvent, HarnessItem } from "@/lib/harness";
@@ -285,5 +286,32 @@ describe("HarnessSidebar", () => {
     expect(screen.getByText("월요일 집계").parentElement?.textContent).toContain("켜짐");
     await waitFor(() => expect(screen.getByText("12월 집계").closest("a")?.getAttribute("aria-current")).toBe("page"));
     expect(screen.getByText("만드는 중인 대화").parentElement?.textContent).toContain("새 업무");
+  });
+});
+
+describe("useHarnessChat", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("clears a connection error by itself once polling works again, but keeps other errors", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(harnessApi, "chat").mockResolvedValue({ id: "c1" } as HarnessChat);
+    const events = vi
+      .spyOn(harnessApi, "events")
+      .mockRejectedValueOnce(new Error("끊김"))
+      .mockResolvedValue({ events: [], running: false });
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const { result } = renderHook(() => useHarnessChat("c1"));
+    await wait(0);
+    expect(result.current.error).toBe("끊김");
+    await wait(5000);
+    expect(events).toHaveBeenCalledTimes(2);
+    expect(result.current.error).toBe("");
+
+    await act(async () => {
+      await result.current.act(() => Promise.reject(new Error("거절")));
+    });
+    await wait(5000);
+    expect(events).toHaveBeenCalledTimes(4);
+    expect(result.current.error).toBe("거절");
   });
 });

@@ -13,6 +13,7 @@ from backend.gateway.auth import get_current_user
 from backend.gateway.main import app
 from backend.harness import bundle, claude_client, history, sandbox
 from backend.harness import hooks as hook_module
+from backend.harness.folders import chat_dir
 from backend.harness.service import HarnessService
 from backend.shared.models import (
     HarnessApproval,
@@ -325,6 +326,40 @@ async def test_answering_the_question_ends_the_run_and_starts_no_other_hook(worl
     assert (await runs(world))[0][0] == "done" and await runs(world, "again") == []
 
 
+async def test_a_run_that_saves_nothing_is_a_failure(world, clock):  # noqa: F811
+    await turn_on(world, SCHEDULED)
+    world.behave(script("def work(prompt, system, call):\n    time.sleep(1)\n    return '할 수 없습니다'\n"))
+    await clock.to(MONDAY)
+    [chat] = await chats_of_hook(world)
+    (chat_dir(chat.id) / "output").mkdir(parents=True, exist_ok=True)
+    (chat_dir(chat.id) / "output" / ".DS_Store").touch()
+    await clock.idle()
+    [(status, reason)] = await runs(world)
+    assert status == "failed" and "저장한 결과 없이" in reason
+    events = (await world.call("GET", f"/chats/{chat.id}/events")).json()["events"]
+    assert "저장한 결과 없이" in pick(events, "run_failed")[0]["message"]
+    [run] = (await shown(world))["runs"]
+    assert run["can_rerun"]
+    world.behave(script())
+    await world.call("POST", f"/hook-runs/{run['id']}", 202, json={"rerun": True})
+    await clock.to(clock.at)
+    await clock.idle()
+    assert await runs(world) == [("done", None)]
+
+
+async def test_a_result_saved_before_a_question_counts(world, clock):  # noqa: F811
+    await turn_on(world, SCHEDULED)
+    asks = "    call('ask_user', {'question': '더 할까요?'})\n    return ''\n"
+    world.behave(script("real = work\ndef work(p, s, call):\n    real(p, s, call)\n" + asks))
+    await clock.to(MONDAY)
+    await clock.idle()
+    assert (await runs(world))[0][0] == "waiting"
+    [chat] = await chats_of_hook(world)
+    world.behave(script("def work(prompt, system, call):\n    return '끝냈습니다'\n"))
+    await world.say(str(chat.id), "아니요")
+    assert await runs(world) == [("done", None)]
+
+
 async def test_a_restart_keeps_hooks_and_interrupts_runs(world, clock):  # noqa: F811
     await turn_on(world, SCHEDULED)
     row = await world.service.hooks._owned(world.owner.id, uuid.UUID((await shown(world))["hook_id"]))
@@ -418,7 +453,7 @@ async def test_the_agent_can_look_and_stop_but_not_start(world, clock):  # noqa:
             "    tried = call('stop_hook', {'hook': 'monday', 'action': 'resume'})\n"
             "    done = call('stop_hook', {'hook': 'monday', 'action': 'pause'})\n"
             "    unknown = call('stop_hook', {'hook': 'nope', 'action': 'pause'})\n"
-            "    opened = call('add_repeated_work', {})\n"
+            "    opened = [call('add_repeated_work', {}) for _ in range(3)]\n"
             "    return json.dumps([before, tried, done, unknown, opened], ensure_ascii=False)\n"
         )
     )
@@ -429,7 +464,8 @@ async def test_the_agent_can_look_and_stop_but_not_start(world, clock):  # noqa:
     assert pick(events, "hook_changed"), text
     assert pick(events, "hook_changed") == [{"title": "월요일 집계", "action": "pause"}]
     assert (await shown(world))["state"] == "paused"
-    opened = pick(events, "improve_opened")[0]["chat_id"]
+    assert text.count('"opened"') == 1 and text.count("한 번만") == 2
+    [opened] = [e["chat_id"] for e in pick(events, "improve_opened")]
     await world.settle(opened)
     build = (await world.call("GET", f"/chats/{opened}", 200)).json()
     assert build["mode"] == "build" and build["version_id"] == str(version)

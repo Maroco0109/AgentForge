@@ -13,6 +13,8 @@ export function useHarnessChat(chatId: string) {
   const [events, setEvents] = useState<HarnessEvent[]>([]);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
+  // Kept apart, so that the next poll that works clears it and nothing else.
+  const [pollError, setPollError] = useState("");
   const last = useRef(0);
   const wake = useRef<() => void>(() => {});
 
@@ -21,6 +23,7 @@ export function useHarnessChat(chatId: string) {
     let timer: ReturnType<typeof setTimeout>;
     last.current = 0;
     setEvents([]);
+    setPollError("");
 
     const poll = async () => {
       clearTimeout(timer);
@@ -28,6 +31,7 @@ export function useHarnessChat(chatId: string) {
       try {
         const page = await harnessApi.events(chatId, last.current);
         if (stopped) return;
+        setPollError("");
         const fresh = page.events.filter((event) => event.id > last.current);
         if (fresh.length) {
           last.current = fresh[fresh.length - 1].id;
@@ -38,7 +42,7 @@ export function useHarnessChat(chatId: string) {
         if (fresh.length >= PAGE) delay = 0;
       } catch (err) {
         if (stopped) return;
-        setError(err instanceof Error ? err.message : "연결하지 못했습니다.");
+        setPollError(err instanceof Error ? err.message : "연결하지 못했습니다.");
       }
       clearTimeout(timer);
       timer = setTimeout(poll, delay);
@@ -70,5 +74,5 @@ export function useHarnessChat(chatId: string) {
     }
   }, []);
 
-  return { chat, setChat, events, running, error, setError, act };
+  return { chat, setChat, events, running, error: error || pollError, setError, act };
 }
