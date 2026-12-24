@@ -291,26 +291,24 @@ describe("HarnessSidebar", () => {
 });
 
 describe("HarnessChatPage", () => {
-  it("clears the error of the second request once it works again", async () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("asks again by itself after the second request failed, also in an idle chat", async () => {
     vi.spyOn(harnessApi, "chat").mockResolvedValue({ id: "c1", mode: "build", title: "t" } as HarnessChat);
-    const page = { events: [], running: false };
-    const events = vi.spyOn(harnessApi, "events").mockResolvedValue(page);
+    vi.spyOn(harnessApi, "events").mockResolvedValue({ events: [], running: false });
     const build = vi
       .spyOn(harnessApi, "build")
       .mockRejectedValueOnce(new Error("끊김"))
-      .mockReturnValue(new Promise(() => {}));
+      .mockResolvedValue({ phase: "idle", tests: [], proposals: [], assumptions: [], blockers: [] } as never);
     vi.useFakeTimers();
     const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
     render(<HarnessChatPage params={{ id: "c1" }} />);
     await wait(0);
     expect(screen.getByRole("alert")).toHaveTextContent("끊김");
-
-    build.mockResolvedValue({ phase: "idle", tests: [], proposals: [], assumptions: [], blockers: [] } as never);
-    events.mockResolvedValue({ ...page, running: true });
     await wait(5000);
-    expect(build).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("alert")).toBeNull();
-    vi.useRealTimers();
+    await wait(20000);
+    expect(build).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -93,6 +93,9 @@ describe("parseCell", () => {
     expect(parseCell("1,500", "integer")).toBe(1500);
     expect(parseCell("1.5", "integer")).toBeUndefined();
     expect(parseCell("abc", "number")).toBeUndefined();
+    expect(parseCell("1.5", "number")).toBe(1.5);
+    expect(parseCell("9007199254740993", "integer")).toBeUndefined();
+    expect(parseCell("9007199254740993", "number")).toBeUndefined();
     expect(parseCell(" ", "number")).toBeNull();
     expect(parseCell("001", "text")).toBe("001");
   });
