@@ -82,4 +82,4 @@ jobs:
             - `auto_fixable=false`: 설계 결정이 필요한 이슈 (아키텍처, 보안 정책 등)
             - Critical 이슈가 없으면 `has_critical: false`, `issues: []`, `auto_fixable: false`
 
-          claude_args: '--model claude-sonnet-4-6 --allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)"'
+          claude_args: '--model claude-sonnet-5-6 --allowed-tools "Bash(gh issue view:*),Bash(gh search:*),Bash(gh issue list:*),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr list:*)"'
