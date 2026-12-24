@@ -1,6 +1,7 @@
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import HarnessChatPage from "@/app/(main)/harness/[id]/page";
 import BatchPanel from "@/app/components/harness/BatchPanel";
 import HarnessSidebar from "@/app/components/harness/HarnessSidebar";
 import RunPanel from "@/app/components/harness/RunPanel";
@@ -286,6 +287,30 @@ describe("HarnessSidebar", () => {
     expect(screen.getByText("월요일 집계").parentElement?.textContent).toContain("켜짐");
     await waitFor(() => expect(screen.getByText("12월 집계").closest("a")?.getAttribute("aria-current")).toBe("page"));
     expect(screen.getByText("만드는 중인 대화").parentElement?.textContent).toContain("새 업무");
+  });
+});
+
+describe("HarnessChatPage", () => {
+  it("clears the error of the second request once it works again", async () => {
+    vi.spyOn(harnessApi, "chat").mockResolvedValue({ id: "c1", mode: "build", title: "t" } as HarnessChat);
+    const page = { events: [], running: false };
+    const events = vi.spyOn(harnessApi, "events").mockResolvedValue(page);
+    const build = vi
+      .spyOn(harnessApi, "build")
+      .mockRejectedValueOnce(new Error("끊김"))
+      .mockReturnValue(new Promise(() => {}));
+    vi.useFakeTimers();
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    render(<HarnessChatPage params={{ id: "c1" }} />);
+    await wait(0);
+    expect(screen.getByRole("alert")).toHaveTextContent("끊김");
+
+    build.mockResolvedValue({ phase: "idle", tests: [], proposals: [], assumptions: [], blockers: [] } as never);
+    events.mockResolvedValue({ ...page, running: true });
+    await wait(5000);
+    expect(build).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    vi.useRealTimers();
   });
 });
 

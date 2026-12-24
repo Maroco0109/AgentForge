@@ -78,5 +78,5 @@ export function useHarnessChat(chatId: string) {
     }
   }, []);
 
-  return { chat, setChat, events, running, error: error || pollError, setError, act };
+  return { chat, setChat, events, running, error: error || pollError, act };
 }

@@ -12,12 +12,15 @@ import { harnessApi, type BuildView, type WorkHarness } from "@/lib/harness";
 
 export default function HarnessChatPage({ params }: { params: { id: string } }) {
   const router = useRouter();
-  const { chat, setChat, events, running, error, setError, act } = useHarnessChat(params.id);
+  const { chat, setChat, events, running, error: chatError, act } = useHarnessChat(params.id);
   const [view, setView] = useState<BuildView | null>(null);
   const [harness, setHarness] = useState<WorkHarness | null>(null);
   const [draft, setDraft] = useState("");
   const [folder, setFolder] = useState("");
   const [confirmations, setConfirmations] = useState(0);
+  // Kept apart, so that the next load that works clears it and nothing else.
+  const [loadError, setLoadError] = useState("");
+  const error = chatError || loadError;
   const mode = chat?.mode;
 
   useEffect(() => {
@@ -27,11 +30,13 @@ export default function HarnessChatPage({ params }: { params: { id: string } }) 
       mode === "build"
         ? harnessApi.build(params.id).then((value) => !stopped && setView(value))
         : harnessApi.workHarness(params.id).then((value) => !stopped && setHarness(value));
-    load.catch((err) => !stopped && setError(err.message));
+    load
+      .then(() => !stopped && setLoadError(""))
+      .catch((err) => !stopped && setLoadError(err.message));
     return () => {
       stopped = true;
     };
-  }, [params.id, mode, running, events.length, confirmations, setError]);
+  }, [params.id, mode, running, events.length, confirmations]);
 
   if (!chat) return <p className="p-6 text-sm text-gray-500">{error || "불러오는 중입니다."}</p>;
 
