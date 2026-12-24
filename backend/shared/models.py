@@ -383,3 +383,48 @@ class HarnessApproval(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )
+
+
+class HarnessHook(Base):
+    """A hook the owner turned on. It stays bound to one approved version and one folder."""
+
+    __tablename__ = "harness_hooks"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    harness_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("harnesses.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("harness_versions.id", ondelete="CASCADE"), nullable=False
+    )
+    key: Mapped[str] = mapped_column(String(80), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    # active, paused or released
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    input_dir: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # UTC, only for an active schedule
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+
+
+class HarnessHookRun(Base):
+    """One event of a hook. The unique key makes a repeated event run only once."""
+
+    __tablename__ = "harness_hook_runs"
+    __table_args__ = (UniqueConstraint("hook_id", "event_key", name="uq_harness_hook_event"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    hook_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("harness_hooks.id", ondelete="CASCADE"), nullable=False
+    )
+    event_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    input_dir: Mapped[str] = mapped_column(Text, nullable=False)
+    chat_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("harness_chats.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    changed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

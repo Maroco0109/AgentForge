@@ -134,6 +134,11 @@ def hide_values(detail: str) -> str:
     return " ".join(found)[:200] or "no details"
 
 
+# A stuck daemon never answers, and everything that waits for it would stop as well.
+DOCKER_TIMEOUT = 30
+NO_ANSWER = "Docker가 응답하지 않습니다. Docker를 다시 시작해 주세요."
+
+
 async def _docker(*args: str) -> tuple[int, str]:
     process = await asyncio.create_subprocess_exec(
         "docker",
@@ -142,7 +147,12 @@ async def _docker(*args: str) -> tuple[int, str]:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
-    out, _ = await process.communicate()
+    try:
+        out, _ = await asyncio.wait_for(process.communicate(), DOCKER_TIMEOUT)
+    except TimeoutError:
+        raise SandboxError(NO_ANSWER, NO_ANSWER) from None
+    finally:
+        await asyncio.shield(reap(process))
     return process.returncode or 0, out.decode("utf-8", "replace").strip()
 
 
@@ -176,6 +186,8 @@ async def problem() -> str | None:
         code, _ = await _docker("image", "inspect", settings.HARNESS_SANDBOX_IMAGE)
     except FileNotFoundError:
         return "Docker가 설치되어 있지 않습니다."
+    except SandboxError:
+        return NO_ANSWER
     return f"이미지가 없습니다: docker pull {settings.HARNESS_SANDBOX_IMAGE}" if code else None
 
 
