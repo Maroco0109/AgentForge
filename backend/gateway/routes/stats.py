@@ -1,7 +1,7 @@
 """Dashboard statistics routes."""
 
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.gateway.auth import get_current_user
-from backend.shared.database import get_db
+from backend.shared.database import get_db, utc_now
 from backend.shared.models import (
     Conversation,
     Message,
@@ -59,13 +59,13 @@ async def get_usage_history(
     db: AsyncSession = Depends(get_db),
 ) -> list[UsageHistoryItem]:
     """Get daily usage history for dashboard chart."""
-    start_date = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
+    start = utc_now() - timedelta(days=days)
 
     result = await db.execute(
         select(UserDailyCost)
         .where(
             UserDailyCost.user_id == current_user.id,
-            UserDailyCost.date >= start_date,
+            UserDailyCost.date >= start.strftime("%Y-%m-%d"),
         )
         .order_by(UserDailyCost.date)
     )
@@ -80,7 +80,7 @@ async def get_usage_history(
         .join(Conversation, Message.conversation_id == Conversation.id)
         .where(
             Conversation.user_id == current_user.id,
-            Message.created_at >= datetime.now(timezone.utc) - timedelta(days=days),
+            Message.created_at >= start,
         )
         .group_by(func.date(Message.created_at))
     )

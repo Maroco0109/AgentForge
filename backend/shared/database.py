@@ -1,6 +1,7 @@
 """Async database setup and utilities."""
 
 from collections.abc import AsyncGenerator
+from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -44,6 +45,14 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             raise
         finally:
             await session.close()
+
+
+def utc_now() -> datetime:
+    """Current time as the DateTime columns store it: UTC without a timezone.
+
+    asyncpg refuses a timezone-aware value for these columns.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 async def create_tables() -> None:
