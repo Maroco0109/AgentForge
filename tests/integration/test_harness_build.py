@@ -1,5 +1,6 @@
 """Build chats through the real API with a scripted model: tests, repair and what it may see."""
 
+import asyncio
 import json
 
 import pytest
@@ -326,24 +327,53 @@ async def test_failed_call_ends_the_other_call(world):  # noqa: F811
             os.kill(int(pid), 0)
 
 
-@pytest.mark.parametrize("stalls, asks, end", [(1, 4, "run_finished"), (9, 2, "run_failed")])
-async def test_a_stalled_preview_is_asked_for_once_more(world, monkeypatch, stalls, asks, end):  # noqa: F811
+def break_previews(world, monkeypatch, stalls=(), fails=()):  # noqa: F811
+    """Make the given preview calls (1 is the first) hang or fail in a real container."""
     real, asked = sandbox.run_json, []
-    sleeper = world.tmp / "sleeper.py"
+    sleeper, broken = world.tmp / "sleeper.py", world.tmp / "broken.py"
     sleeper.write_text("import time\ntime.sleep(60)\n")
+    broken.write_text("raise ValueError\n")
 
     async def run_json(run_id, mounts, script, payload, timeout):
-        if script.name != "files.py":
-            return await real(run_id, mounts, script, payload, timeout)
-        asked.append(payload["action"])
-        if len(asked) <= stalls:  # a real container that is still busy after a second
-            script, timeout = sleeper, 1 - sandbox.STARTUP_GRACE
+        if script.name == "files.py":
+            asked.append(payload["action"])
+            if len(asked) in stalls:  # still busy after two seconds
+                script, timeout = sleeper, 2 - sandbox.STARTUP_GRACE
+            elif len(asked) in fails:
+                script = broken
         return await real(run_id, mounts, script, payload, timeout)
 
     monkeypatch.setattr(sandbox, "run_json", run_json)
+    return asked
+
+
+async def containers_of(events):
+    label = f"label={sandbox.LABEL}={events[0]['run_id']}"
+    return (await sandbox._docker("ps", "-aq", "--filter", label))[1].split()
+
+
+@pytest.mark.parametrize(
+    "stalls, asked, end",
+    [
+        ({1}, ["list", "list", "preview", "preview"], "run_finished"),
+        ({2}, ["list", "preview", "preview", "preview"], "run_finished"),
+        ({1, 2}, ["list", "list"], "run_failed"),
+    ],
+)
+async def test_a_stalled_preview_is_asked_for_once_more(world, monkeypatch, caplog, stalls, asked, end):  # noqa: F811
+    seen = break_previews(world, monkeypatch, stalls)
     world.behave(script())
     events = await world.say(await world.chat("build"), "만들어 줘")
-    assert pick(events, end)
-    assert asked[:2] == ["list", "list"] and len(asked) == asks
-    label = f"label={sandbox.LABEL}={events[0]['run_id']}"
-    assert await sandbox._docker("ps", "-aq", "--filter", label) == (0, "")
+    assert pick(events, end) and seen == asked
+    assert caplog.text.count("harness preview timed out") == 1
+    assert await containers_of(events) == []
+
+
+async def test_a_failed_preview_ends_the_others(world, monkeypatch):  # noqa: F811
+    seen = break_previews(world, monkeypatch, stalls={3}, fails={2})
+    world.behave(script())
+    events = await world.say(await world.chat("build"), "만들어 줘")
+    assert "ValueError" in pick(events, "run_failed")[0]["message"]
+    assert await containers_of(events) == []
+    await asyncio.sleep(3)  # longer than the other preview was given
+    assert seen == ["list", "preview", "preview"] and await containers_of(events) == []

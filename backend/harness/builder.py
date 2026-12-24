@@ -3,6 +3,7 @@
 import asyncio
 import difflib
 import json
+import logging
 import re
 import uuid
 from pathlib import Path
@@ -19,6 +20,8 @@ from .folders import chat_dir, check_input_dir
 from .schedule import today
 from .toolbox import BUILTIN, BUILTIN_TIMEOUT
 from .trial import PASSED, run_trial
+
+log = logging.getLogger(__name__)
 
 MAX_REPAIRS = 3
 MAX_QUESTION_ROUNDS = 2
@@ -93,11 +96,14 @@ class Builder:
                 return await sandbox.run_json(run_id, mount, script, request, BUILTIN_TIMEOUT)
             except sandbox.SandboxTimeout:
                 # A container sometimes stalls while starting. This only reads, so ask again.
+                log.warning("harness preview timed out, asking once more: %s", request["action"])
                 return await sandbox.run_json(run_id, mount, script, request, BUILTIN_TIMEOUT)
 
         names = [f["name"] for f in (await ask({"action": "list"}))["files"]][:5]
-        shapes = await asyncio.gather(*(ask({"action": "preview", "file": n}) for n in names))
-        return [{"file": n} | s for n, s in zip(names, shapes)]
+        # When one fails the others end too, so none starts a container after the run has ended.
+        async with asyncio.TaskGroup() as group:
+            shapes = [group.create_task(ask({"action": "preview", "file": n})) for n in names]
+        return [{"file": n} | s.result() for n, s in zip(names, shapes)]
 
     # --- 1. requirements ---------------------------------------------------
 
