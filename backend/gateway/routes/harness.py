@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from backend.gateway.auth import get_current_user
 from backend.harness.builder import MIN_RESULT_TESTS, blockers, enough_tests, has_before
@@ -22,6 +22,7 @@ from backend.harness.bundle import (
     safe_filename,
 )
 from backend.harness.errors import ServiceError
+from backend.harness.export import Export, check
 from backend.harness.folders import chat_dir, check_input_dir, decode_file, read_folder
 from backend.harness.service import HarnessService
 from backend.harness.toolbox import Workspace
@@ -114,6 +115,20 @@ class HookRunDecision(BaseModel):
     rerun: bool
 
 
+class BatchStart(BaseModel):
+    kind: Literal["mock", "live", "compare"]
+    version_id: uuid.UUID
+    other_version_id: uuid.UUID | None = None
+    count: int | None = Field(default=None, ge=1, le=200)
+    concurrency: int = Field(default=1, ge=1, le=3)
+
+    @model_validator(mode="after")
+    def few_model_calls(self):
+        if self.kind == "live" and (self.count or 0) > 20:
+            raise ValueError("실제 모델은 한 번에 20건까지 실행할 수 있습니다.")
+        return self
+
+
 def show_chat(service: HarnessService, chat: HarnessChat) -> dict:
     return {
         "id": chat.id,
@@ -139,7 +154,9 @@ async def get_status(request: Request, user: User = Depends(get_current_user)) -
 async def list_chats(
     service: HarnessService = Depends(get_service), user: User = Depends(get_current_user)
 ) -> list[dict]:
-    return [show_chat(service, chat) for chat in await service.chats(user.id)]
+    chats = await service.chats(user.id)
+    owners = await service.chat_harnesses(chats)
+    return [show_chat(service, c) | {"harness_id": owners.get(c.id)} for c in chats]
 
 
 @router.post("/chats", status_code=201)
@@ -228,7 +245,7 @@ async def read_build(
     try:
         base = await service.base(chat)
         if base:
-            view |= {"version": base[1] + 1, "base_version": base[1]}
+            view |= {"version": await service.draft_number(chat), "base_version": base[1]}
         harness = service.draft(chat)
     except HarnessError as exc:
         return view | {"phase": "broken", "blockers": [str(exc)]}
@@ -512,7 +529,105 @@ async def approve_harness(
 async def list_harnesses(
     service: HarnessService = Depends(get_service), user: User = Depends(get_current_user)
 ) -> list[dict]:
-    return await service.harnesses(user.id)
+    skills = await service.skills(user.id)
+    return [
+        item | {"skills": skills.get(item["id"], []) if item["current"] else []}
+        for item in await service.harnesses(user.id)
+    ]
+
+
+@router.post("/versions/{version_id}/use")
+async def use_version(
+    version_id: uuid.UUID,
+    service: HarnessService = Depends(get_service),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """Choose the version for new work, for example to go back to an earlier one."""
+    try:
+        return await service.use_version(user.id, version_id)
+    except HarnessError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except ServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+async def _export(version_id: uuid.UUID, service: HarnessService, user: User) -> Export:
+    try:
+        return await service.export_version(user.id, version_id)
+    except HarnessError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except ServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+@router.get("/versions/{version_id}/export/check")
+async def check_export(
+    version_id: uuid.UUID,
+    service: HarnessService = Depends(get_service),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """What would leave this Mac, and what looks private in it."""
+    return (await _export(version_id, service, user)).view()
+
+
+@router.get("/versions/{version_id}/export")
+async def export_version(
+    version_id: uuid.UUID,
+    seen: str | None = None,
+    service: HarnessService = Depends(get_service),
+    user: User = Depends(get_current_user),
+) -> Response:
+    made = await _export(version_id, service, user)
+    try:
+        data = check(made, seen)
+    except ServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    head = {"Content-Disposition": f'attachment; filename="{made.name}.zip"'}
+    return Response(data, media_type="application/zip", headers=head)
+
+
+@router.get("/harnesses/{harness_id}/batches")
+async def list_batches(
+    harness_id: uuid.UUID,
+    service: HarnessService = Depends(get_service),
+    user: User = Depends(get_current_user),
+) -> list[dict]:
+    return exact(await service.batches.of_harness(user.id, harness_id))
+
+
+@router.post("/batches", status_code=202)
+async def start_batch(
+    body: BatchStart,
+    service: HarnessService = Depends(get_service),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """Start a load test, a live check or a comparison. Only one runs at a time."""
+    try:
+        made = await service.batches.start(
+            user.id,
+            body.kind,
+            body.version_id,
+            body.other_version_id,
+            body.count,
+            body.concurrency,
+        )
+    except HarnessError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except ServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return exact(made)
+
+
+@router.post("/batches/{batch_id}/cancel")
+async def cancel_batch(
+    batch_id: uuid.UUID,
+    service: HarnessService = Depends(get_service),
+    user: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return {"cancelled": await service.batches.cancel(user.id, batch_id)}
+    except ServiceError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
 
 
 @router.post("/chats/{chat_id}/cancel")

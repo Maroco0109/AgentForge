@@ -115,8 +115,9 @@ async def world(tmp_path, monkeypatch, docker_image):
     app.state.harness = service
     app.dependency_overrides[get_current_user] = lambda: owner
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
-        yield World(tmp_path, http, service, owner)
+        made = World(tmp_path, http, service, owner)
+        yield made
     app.dependency_overrides.clear()
     app.state.harness = None
-    await service.stop()
+    await made.service.stop()  # a test may have started another one
     await engine.dispose()

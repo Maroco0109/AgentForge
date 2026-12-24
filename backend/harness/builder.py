@@ -4,7 +4,6 @@ import asyncio
 import difflib
 import json
 import re
-import shutil
 import uuid
 from pathlib import Path
 from typing import Any
@@ -14,21 +13,17 @@ from pydantic import ValidationError
 from backend.shared.config import settings
 from backend.shared.models import HarnessChat
 
-from . import agent, bundle, claude_client, prompts, sandbox
+from . import bundle, claude_client, prompts, sandbox
 from .bundle import Harness, HarnessTest, TestFile
 from .folders import chat_dir, check_input_dir
 from .schedule import today
-from .toolbox import BUILTIN, BUILTIN_TIMEOUT, Workspace
+from .toolbox import BUILTIN, BUILTIN_TIMEOUT
+from .trial import PASSED, run_trial
 
 MAX_REPAIRS = 3
 MAX_QUESTION_ROUNDS = 2
 MIN_RESULT_TESTS = 3
-STOP_BUILD = ("login_required", "not_subscription", "usage_limit", "extra_usage")
-PASSED = "passed"
 BEFORE = "before.json"
-
-
-RETRY = ("timeout", "model_error", "login_slow")
 
 
 class Builder:
@@ -338,64 +333,25 @@ class Builder:
 
     async def run_test(self, harness: Harness, root: Path, test: HarnessTest) -> None:
         async with self.slots:
-            result = await self.judge(harness, root, test)
-            if result.pop("transient"):
-                # A slow or failed model call says nothing about the harness.
-                result = await self.judge(harness, root, test)
-                result.pop("transient")
+            for _ in range(2):
+                result = await run_trial(
+                    self.service.server,
+                    self.base / "tests",
+                    str(self.run.run_id),
+                    harness,
+                    root,
+                    test,
+                )
+                # A slow or failed model call says nothing about the harness, so it runs once more.
+                if not result.pop("transient"):
+                    break
+        result.pop("usage")
         self.state["results"][test.id] = result
         await self.run.emit(
             "build_test",
             {"id": test.id, "name": test.name, "author": test.author}
             | {k: result[k] for k in ("status", "reason", "seconds")},
         )
-
-    async def judge(self, harness: Harness, root: Path, test: HarnessTest) -> dict:
-        """Run one test in its own folders and compare the saved result with the answer."""
-        place = self.base / "tests" / uuid.uuid4().hex
-        inputs = place / "in"
-        inputs.mkdir(parents=True)
-        for file in test.files:
-            (inputs / file.name).write_bytes(file.data())
-        calls: list[dict] = []
-
-        async def emit(kind: str, data: dict) -> None:
-            if kind in ("tool_started", "tool_denied", "tool_failed"):
-                calls.append({"event": kind} | data)
-
-        result = {"status": "error", "reason": "", "actual": None, "seconds": None}
-        result["transient"] = False
-        try:
-            outcome = await agent.run_harness(
-                self.service.server,
-                harness,
-                root,
-                Workspace(inputs, place / "output", place / "results"),
-                test.request,
-                run_id=str(self.run.run_id),
-                cwd=place / "session",
-                emit=emit,
-                synthetic=test.author == "model",
-                today=test.today,
-            )
-            result |= _verdict(harness, test, outcome) | {"seconds": outcome.seconds}
-            skill = (test.covers or "").removeprefix("skill:")
-            if (
-                result["status"] == PASSED
-                and skill != (test.covers or "")
-                and not _read(calls, skill)
-            ):
-                result |= {
-                    "status": "failed",
-                    "reason": f"스킬을 읽지 않고 처리했습니다: {skill}",
-                }
-        except claude_client.ClaudeError as exc:
-            if exc.code in STOP_BUILD:
-                raise
-            result |= {"reason": str(exc), "transient": exc.code in RETRY}
-        finally:
-            shutil.rmtree(place, ignore_errors=True)
-        return result | {"calls": calls}
 
     # --- 3. deliver --------------------------------------------------------
 
@@ -528,49 +484,6 @@ def blockers(state: dict, harness: Harness | None) -> list[str]:
     ):
         left.append("정답을 아는 예시를 1건 이상 넣어 통과해야 합니다.")
     return left
-
-
-def _verdict(harness: Harness, test: HarnessTest, outcome: agent.Outcome) -> dict:
-    """Judge by what was saved, never by what the reply says."""
-    if outcome.pending:
-        # In a new folder this means the same file was saved twice. A hook would wait here.
-        return {"status": "failed", "reason": "덮어쓰기 승인이 필요해 끝내지 못했습니다."}
-    if outcome.saved:
-        actual = outcome.saved[-1].tables
-        if outcome.question and test.expect == "result":
-            return {
-                "status": "question",
-                "reason": f"저장한 뒤 되물었습니다: {outcome.question}",
-                "actual": actual,
-            }
-        if test.expect == "question":
-            return {"status": "failed", "reason": "묻지 않고 저장했습니다.", "actual": actual}
-        # Every saved file stays in the user's folder, so a wrong earlier one counts too.
-        wrong = [
-            s.tables
-            for s in outcome.saved
-            if not bundle.same_tables(harness.outputs, s.tables, test.expected)
-        ]
-        same, actual = not wrong, wrong[0] if wrong else actual
-        return {
-            "status": PASSED if same else "failed",
-            "reason": "" if same else "저장된 결과가 정답과 다릅니다.",
-            "actual": actual,
-        }
-    if outcome.question:
-        status = PASSED if test.expect == "question" else "question"
-        return {"status": status, "reason": f"되물었습니다: {outcome.question}"}
-    return {"status": "failed", "reason": f"결과를 저장하지 않았습니다: {outcome.text[:500]}"}
-
-
-def _read(calls: list[dict], skill: str) -> bool:
-    """Whether the run really read this skill, taken from the recorded calls."""
-    return any(
-        c["event"] == "tool_started"
-        and c["tool"] == "read_skill"
-        and c["arguments"].get("name") == skill
-        for c in calls
-    )
 
 
 def _model_test(item: dict, outputs: list[bundle.TableSpec]) -> HarnessTest:

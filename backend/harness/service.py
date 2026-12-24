@@ -4,12 +4,12 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from backend.shared.config import settings
 from backend.shared.database import AsyncSessionLocal
@@ -22,7 +22,8 @@ from backend.shared.models import (
     HarnessVersion,
 )
 
-from . import agent, bundle, claude_client, history, sandbox
+from . import agent, bundle, claude_client, export, history, sandbox
+from .batch import Batches
 from .builder import Builder, blockers, has_before, rollback
 from .errors import ServiceError
 from .folders import FolderError, chat_dir, check_input_dir
@@ -72,6 +73,7 @@ class HarnessService:
         # Requests load a chat before they change it, so changes to its state take turns.
         self._state_lock = asyncio.Lock()
         self.hooks = Hooks(self)
+        self.batches = Batches(self)
 
     async def start(self) -> None:
         await self.server.start()
@@ -95,6 +97,7 @@ class HarnessService:
                 await sandbox.remove_leftovers()
             except sandbox.SandboxError as exc:
                 log.warning("containers of an earlier run may be left: %s", exc)
+        await self.batches.recover()
         await self.hooks.start()
 
     async def stop(self) -> None:
@@ -198,11 +201,15 @@ class HarnessService:
     ) -> None:
         """Start a run in the background. Only one run per chat at a time."""
         self._require_idle(chat_id)
-        task = asyncio.create_task(self._execute(chat_id, kind, job, content_hash))
-        self.tasks[chat_id] = task
+        self.track(chat_id, self._execute(chat_id, kind, job, content_hash))
+
+    def track(self, key: uuid.UUID, work: Coroutine) -> None:
+        """Keep a background task until it ends. Hooks wait while there is any."""
+        task = asyncio.create_task(work)
+        self.tasks[key] = task
 
         def done(finished: asyncio.Task) -> None:
-            self.tasks.pop(chat_id, None)
+            self.tasks.pop(key, None)
             self.hooks.wake.set()
             if not finished.cancelled() and finished.exception():
                 log.error("harness run could not be recorded", exc_info=finished.exception())
@@ -365,14 +372,13 @@ class HarnessService:
                 if chat.version_id:
                     base = await db.get(HarnessVersion, chat.version_id)
                     row = await db.get(Harness, base.harness_id)
-                    newest = await self._newest(db, row.id)
-                    if newest.id != base.id:
+                    if row.current_version != base.number:
                         raise ServiceError(
                             f"이 초안은 버전 {base.number}에서 시작했는데 "
-                            f"새 버전({newest.number})이 먼저 승인되었습니다. "
-                            "최신 버전에서 다시 추가해 주세요."
+                            f"지금 쓰는 버전은 {row.current_version}입니다. "
+                            "쓰는 버전에서 다시 추가해 주세요."
                         )
-                    number, slug = base.number + 1, row.slug
+                    number, slug = await self._newest(db, row.id) + 1, row.slug
                     report["base_version"] = base.number
                 else:
                     number, slug = 1, await self._free_slug(db, harness.name)
@@ -387,6 +393,7 @@ class HarnessService:
                     harness_id=row.id, number=number, content_hash=digest, report=report
                 )
                 db.add(version)
+                row.current_version = number
                 await db.flush()
                 state = {**chat.state, "phase": "approved", "approved_version": str(version.id)}
                 await db.execute(
@@ -399,9 +406,40 @@ class HarnessService:
             await self.record(chat.id, "harness_approved", data)
             return data
 
-    async def _newest(self, db, harness_id: uuid.UUID) -> HarnessVersion:
-        query = select(HarnessVersion).where(HarnessVersion.harness_id == harness_id)
-        return await db.scalar(query.order_by(HarnessVersion.number.desc()).limit(1))
+    async def _newest(self, db, harness_id: uuid.UUID) -> int:
+        query = select(func.max(HarnessVersion.number))
+        return await db.scalar(query.where(HarnessVersion.harness_id == harness_id))
+
+    async def draft_number(self, chat: HarnessChat) -> int:
+        """The version number this build chat makes, or made."""
+        async with self.sessions() as db:
+            if made := chat.state.get("approved_version"):
+                return (await db.get(HarnessVersion, uuid.UUID(made))).number
+            if not chat.version_id:
+                return 1
+            base = await db.get(HarnessVersion, chat.version_id)
+            return await self._newest(db, base.harness_id) + 1
+
+    async def use_version(self, user_id: uuid.UUID, version_id: uuid.UUID) -> dict:
+        """Make a version the one in use, for example to go back. No version changes by this.
+
+        Hooks stay with the version they were turned on for until the user moves them.
+        """
+        async with self.sessions() as db:
+            version = await db.get(HarnessVersion, version_id)
+            harness = version and await db.get(Harness, version.harness_id)
+        if not harness or harness.user_id != user_id:
+            raise ServiceError("승인된 하네스를 골라 주세요.", 404)
+        await self.load_version(version_id)  # refuses a version whose content changed
+        async with self._state_lock, self.sessions() as db:
+            await db.execute(
+                update(Harness)
+                .where(Harness.id == harness.id)
+                .values(current_version=version.number)
+            )
+            await db.commit()
+        self.hooks.wake.set()
+        return {"harness_id": harness.id, "version": version.number}
 
     async def _free_slug(self, db, name: str) -> str:
         for number in range(1, 1000):
@@ -410,6 +448,40 @@ class HarnessService:
             if taken is None and not bundle.version_dir(slug, 1).parent.exists():
                 return slug
         raise ServiceError("하네스 이름을 정할 수 없습니다.")
+
+    async def export_version(self, user_id: uuid.UUID, version_id: uuid.UUID) -> export.Export:
+        """An approved version as it would leave this Mac, with what was found in it."""
+        async with self.sessions() as db:
+            version = await db.get(HarnessVersion, version_id)
+            row = version and await db.get(Harness, version.harness_id)
+        if not row or row.user_id != user_id:
+            raise ServiceError("승인된 하네스를 골라 주세요.", 404)
+        harness, _, _, number = await self.load_version(version_id)
+        folders = await export.linked_folders(self.sessions, row.id)
+        return await asyncio.to_thread(
+            export.prepare, harness, row.slug, number, version.report, folders
+        )
+
+    async def skills(self, user_id: uuid.UUID) -> dict[uuid.UUID, list[dict]]:
+        """Skills of the versions in use, by harness. A version that cannot be read has none."""
+        found = {}
+        for item in await self.harnesses(user_id):
+            if not item["current"]:
+                continue
+            try:
+                skills = (await self.load_version(item["version_id"]))[0].skills
+            except (bundle.HarnessError, ServiceError):
+                skills = []
+            found[item["id"]] = [s.model_dump(include={"name", "description"}) for s in skills]
+        return found
+
+    async def chat_harnesses(self, chats: list[HarnessChat]) -> dict[uuid.UUID, uuid.UUID]:
+        """Which harness each chat belongs to. A build chat has none until it is approved."""
+        used = {c.id: c.version_id or c.state.get("approved_version") for c in chats}
+        async with self.sessions() as db:
+            rows = await db.execute(select(HarnessVersion.id, HarnessVersion.harness_id))
+            owners = {str(v): h for v, h in rows.all()}
+        return {c: owners[str(v)] for c, v in used.items() if str(v) in owners}
 
     async def harnesses(self, user_id: uuid.UUID) -> list[dict]:
         async with self.sessions() as db:
@@ -424,6 +496,8 @@ class HarnessService:
             {
                 "id": h.id,
                 "title": h.title,
+                "current": v.number == h.current_version,
+                "base_version": v.report.get("base_version"),
                 "version_id": v.id,
                 "version": v.number,
                 "approved_at": v.approved_at,
@@ -455,7 +529,7 @@ class HarnessService:
     async def improve(
         self, user_id: uuid.UUID, harness_id: uuid.UUID, text: str, earlier: str = ""
     ) -> HarnessChat:
-        """Open a build chat on the newest version and look for repeated work in its history.
+        """Open a build chat on the version in use and look for repeated work in its history.
 
         `earlier` is the work chat it was asked in. It explains the request but asks for nothing.
         """
@@ -463,7 +537,12 @@ class HarnessService:
             harness = await db.get(Harness, harness_id)
             if harness is None or harness.user_id != user_id:
                 raise ServiceError("하네스를 찾을 수 없습니다.", 404)
-            base = await self._newest(db, harness_id)
+            base = await db.scalar(
+                select(HarnessVersion).where(
+                    HarnessVersion.harness_id == harness_id,
+                    HarnessVersion.number == harness.current_version,
+                )
+            )
             chat = HarnessChat(
                 user_id=user_id,
                 mode="build",

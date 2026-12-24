@@ -279,6 +279,10 @@ class Harness(Base):
     )
     slug: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
     title: Mapped[str] = mapped_column(String(80), nullable=False)
+    # The version number in use. Going back changes only this, never a version.
+    current_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), nullable=False
     )
@@ -428,3 +432,21 @@ class HarnessHookRun(Base):
         Uuid, ForeignKey("harness_chats.id", ondelete="SET NULL"), nullable=True, index=True
     )
     changed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class HarnessBatch(Base):
+    """A load test, a live check or a comparison of versions, with the result of every request."""
+
+    __tablename__ = "harness_batches"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    harness_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("harnesses.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="running")
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )

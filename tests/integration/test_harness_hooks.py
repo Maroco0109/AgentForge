@@ -362,19 +362,28 @@ async def test_a_new_version_takes_over_only_when_the_user_moves_it(world, clock
         new = HarnessVersion(harness_id=old.harness_id, number=2, content_hash=digest, report={})
         db.add(new)
         await db.commit()
+    await world.call("POST", f"/versions/{new.id}/use", 200)
     hook = await shown(world)
     assert (hook["version"], hook["request"]) == (1, "모두 집계해 줘")
-    assert hook["newer"] == {"version": 2, "version_id": str(new.id)}
+    assert hook["move_to"] == {"version": 2, "version_id": str(new.id)}
     await clock.to(MONDAY)
     await clock.idle()
     assert [c.version_id for c in await chats_of_hook(world)] == [version]
 
     await turn_on(world, SCHEDULED, version=new.id)
     hooks = (await world.call("GET", "/hooks", 200)).json()
-    assert [(h["version"], h["state"], h["newer"]) for h in hooks] == [(2, "active", None)]
+    assert [(h["version"], h["state"], h["move_to"]) for h in hooks] == [(2, "active", None)]
     await clock.to(MONDAY + timedelta(days=7))
     await clock.idle()
     assert [c.version_id for c in await chats_of_hook(world)] == [version, new.id], "one run, not two"
+
+    # Going back leaves the hook alone until the user moves it back too.
+    await world.call("POST", f"/versions/{version}/use", 200)
+    hook = await shown(world)
+    assert (hook["version"], hook["move_to"]["version"]) == (2, 1)
+    await turn_on(world, SCHEDULED, version=version)
+    hook = await shown(world)
+    assert (hook["version"], hook["state"], hook["move_to"]) == (1, "active", None)
 
 
 async def test_changed_content_never_runs(world, clock):  # noqa: F811
