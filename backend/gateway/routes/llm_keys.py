@@ -2,7 +2,6 @@
 
 import logging
 import uuid
-from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -13,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.gateway.auth import get_current_user
 from backend.pipeline.key_validator import validate_provider_key
 from backend.pipeline.user_router_factory import invalidate_user_cache
-from backend.shared.database import get_db
+from backend.shared.database import get_db, utc_now
 from backend.shared.encryption import decrypt_api_key, encrypt_api_key
 from backend.shared.models import LLMProviderType, User, UserLLMKey
 from backend.shared.schemas import LLMKeyCreate, LLMKeyResponse, LLMKeyValidationResponse
@@ -57,7 +56,7 @@ async def register_llm_key(
     # Key prefix for display (first 12 chars)
     key_prefix = request.api_key[:12]
 
-    now = datetime.now(timezone.utc)
+    now = utc_now()
 
     # Check for existing key (upsert)
     result = await db.execute(
@@ -202,7 +201,7 @@ async def validate_llm_key(
         plaintext = decrypt_api_key(llm_key.encrypted_key, llm_key.nonce)
     except RuntimeError:
         llm_key.is_valid = False
-        llm_key.updated_at = datetime.now(timezone.utc)
+        llm_key.updated_at = utc_now()
         await db.commit()
         invalidate_user_cache(str(current_user.id))
         return LLMKeyValidationResponse(
@@ -213,7 +212,7 @@ async def validate_llm_key(
 
     is_valid, message, models = await validate_provider_key(llm_key.provider.value, plaintext)
 
-    now = datetime.now(timezone.utc)
+    now = utc_now()
     llm_key.is_valid = is_valid
     llm_key.last_validated_at = now
     llm_key.updated_at = now
