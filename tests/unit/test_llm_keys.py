@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
@@ -217,3 +218,67 @@ class TestValidateLLMKey:
             data = response.json()
             assert data["is_valid"] is True
             assert "gpt-4o" in data["models_available"]
+
+
+class TestStoredTimes:
+    """Every write of a time goes to a real database, where only naive UTC is accepted."""
+
+    @pytest.fixture(autouse=True)
+    def key_functions(self):
+        """Replace encryption and the provider call."""
+        module = "backend.gateway.routes.llm_keys"
+        with (
+            patch(
+                f"{module}.validate_provider_key",
+                AsyncMock(return_value=(True, "Valid", [])),
+            ),
+            patch(f"{module}.encrypt_api_key", return_value=(b"encrypted", b"nonce")),
+            patch(f"{module}.decrypt_api_key", return_value="sk-test") as decrypt,
+        ):
+            yield decrypt
+
+    @pytest_asyncio.fixture
+    async def auth_headers(self, client):
+        """Register a user and return auth headers."""
+        resp = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "llmkey@test.com",
+                "password": "TestPass1",
+                "display_name": "LLM Key User",
+            },
+        )
+        return {"Authorization": f"Bearer {resp.json()['access_token']}"}
+
+    async def register(self, client, headers):
+        response = await client.post(
+            "/api/v1/llm-keys",
+            json={"provider": "openai", "api_key": "sk-proj-test1234567890"},
+            headers=headers,
+        )
+        assert response.status_code == 201
+        return response.json()
+
+    @pytest.mark.asyncio
+    async def test_register_and_update(self, client, auth_headers):
+        """Registering again updates the same key."""
+        first = await self.register(client, auth_headers)
+        second = await self.register(client, auth_headers)
+
+        assert second["id"] == first["id"]
+        assert second["last_validated_at"] > first["last_validated_at"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("decrypts", [True, False])
+    async def test_validate(self, client, auth_headers, key_functions, decrypts):
+        """Validation stores its time, also when the key cannot be decrypted."""
+        key = await self.register(client, auth_headers)
+        if not decrypts:
+            key_functions.side_effect = RuntimeError
+
+        response = await client.post(
+            f"/api/v1/llm-keys/{key['id']}/validate", headers=auth_headers
+        )
+
+        assert response.status_code == 200
+        assert response.json()["is_valid"] is decrypts

@@ -3,7 +3,7 @@
 import asyncio
 import os
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 import pytest_asyncio
@@ -14,6 +14,7 @@ from backend.gateway.auth import get_current_user
 from backend.gateway.main import app
 from backend.harness import bundle, claude_client, history, sandbox
 from backend.harness import hooks as hook_module
+from backend.harness import service as service_module
 from backend.harness.folders import chat_dir
 from backend.harness.service import HarnessService
 from backend.shared.models import (
@@ -630,14 +631,17 @@ async def test_moving_a_hook_loses_no_event_and_no_missed_run(world, clock):  # 
     assert [s for s, _ in await runs(world)] == ["missed", "done"]
 
 
-async def test_the_user_goes_on_in_the_chat_of_a_hook(world, clock):  # noqa: F811
+async def test_the_user_goes_on_in_the_chat_of_a_hook(world, clock, monkeypatch):  # noqa: F811
     version = await turn_on(world, SCHEDULED)
     await clock.to(MONDAY)
     await clock.idle()
     [chat] = await chats_of_hook(world)
+    # A fixed day: the real one is the planned day itself on 2026-12-28.
+    monkeypatch.setattr(service_module, "today", lambda: date(2026, 12, 30))
     await world.say(str(chat.id), "OWN REQUEST 집계해 줘")
     last = world.log("system").split("=====")[-2]
-    assert "2026-12-28 (월)" not in last and "stop_hook" in last, "today, with the user there"
+    assert "2026-12-30 (수)" in last and "2026-12-28" not in last, "today, not the planned day"
+    assert "stop_hook" in last, "the user is there"
     async with world.service.sessions() as db:
         row = await db.get(HarnessVersion, version)
         found = await history.requests(db, row.harness_id)

@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.shared.config import settings
-from backend.shared.database import get_db
+from backend.shared.database import get_db, utc_now
 from backend.shared.models import APIKey, User, UserRole
 
 # Password hashing
@@ -95,7 +95,7 @@ async def _authenticate_api_key(api_key: str, db: AsyncSession) -> User:
         )
 
     # Update last_used_at
-    api_key_record.last_used_at = datetime.now(timezone.utc)
+    api_key_record.last_used_at = utc_now()
     await db.commit()
 
     # Fetch the user
