@@ -249,7 +249,10 @@ class UserLLMKey(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    provider: Mapped[LLMProviderType] = mapped_column(Enum(LLMProviderType), nullable=False)
+    # Migration 0005 made the labels from the values ("openai"), not the names ("OPENAI").
+    provider: Mapped[LLMProviderType] = mapped_column(
+        Enum(LLMProviderType, values_callable=lambda e: [m.value for m in e]), nullable=False
+    )
     encrypted_key: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     key_prefix: Mapped[str] = mapped_column(String(12), nullable=False)
     nonce: Mapped[bytes] = mapped_column(LargeBinary(12), nullable=False)
